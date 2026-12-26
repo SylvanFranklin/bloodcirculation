@@ -44,6 +44,7 @@ test: smoke
 	$(BLOOD) test
 
 compat: release
+	python3 tools/actions.py --extended
 	python3 tools/config_compat.py
 	python3 tools/replays.py --seeds 100
 

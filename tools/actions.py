@@ -5,9 +5,13 @@ The reference is a compact projection of RuntimeDebug captured after the
 initial observation and every WorkerCommand. Launch a fresh simulated server
 per trace. No custom shortcuts, AX calls, or live agent socket are used.
 """
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import gzip
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import tempfile
 import time
@@ -56,6 +60,51 @@ def compact(debug):
                               for t in debug["floating"]))
 
 
+def send(path, command):
+    # The path can exist very briefly between bind() and listen(). Only
+    # retry connect, never retry a command after it could have taken effect.
+    with socket.socket(socket.AF_UNIX) as sock:
+        sock.settimeout(6)
+        for _ in range(25):
+            try:
+                sock.connect(str(path))
+                break
+            except ConnectionRefusedError:
+                time.sleep(.01)
+        else:
+            raise TimeoutError("agent did not start listening")
+        sock.sendall((command+"\n").encode())
+        with sock.makefile() as file:
+            status = file.readline()
+            assert status in ("ok\n", "error\n"), (command, status)
+            return status == "ok\n", file.read()
+
+
+def canonical(debug):
+    # RuntimeDebug enumerates two unordered collections of physical windows.
+    state = dict(debug)
+    for key in ("tiles", "floating"):
+        state[key] = sorted(state[key], key=lambda row: row["window"]["window_id"])
+    return state
+
+
+def compare_full(spec, path):
+    for i, expected in enumerate(spec["expected"]):
+        command = spec["commands"][i-1] if i else None
+        if command:
+            success, message = send(path, command)
+            assert success == expected["successful"], (i, command, message)
+        ok, text = send(path, "debug")
+        assert ok, text
+        actual = canonical(json.loads(text))
+        if command:
+            actual["successful"] = success
+        reference = canonical(expected)
+        for key in sorted(reference.keys() | actual.keys()):
+            assert reference[key] == actual[key], (i, command, key, reference[key], actual[key])
+    assert len(spec["expected"]) == len(spec["commands"]) + 1
+
+
 def check(spec, folder):
     env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(folder))
     env.pop("BLOODCIRCULATION_CONFIG", None)
@@ -73,6 +122,9 @@ def check(spec, folder):
         while not (folder / "control.sock").is_socket():
             assert proc.poll() is None and time.monotonic() < deadline
             time.sleep(.01)
+        if "expected" in spec:
+            compare_full(spec, folder / "control.sock")
+            return
         expected = {}
         for index, entry in enumerate(spec["steps"]):
             action = entry.get("command")
@@ -87,27 +139,43 @@ def check(spec, folder):
             for key, value in actual.items():
                 assert expected[key] == value, (index, action, key, expected[key], value)
     finally:
-        if proc.poll() is None:
-            ctl("quit")
         try:
+            if proc.poll() is None:
+                if "expected" in spec:
+                    send(folder / "control.sock", "quit")
+                else:
+                    ctl("quit")
             assert proc.wait(timeout=6) == 0
-        except subprocess.TimeoutExpired:
-            proc.terminate()
-            proc.wait(timeout=3)
-            raise
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=3)
+
+
+def verify(item):
+    index, line = item
+    spec = json.loads(line)
+    with tempfile.TemporaryDirectory(prefix="bc-actions-") as tmp:
+        try:
+            check(spec, Path(tmp))
+        except Exception as error:
+            raise AssertionError(f"failed trace {spec.get('name', index)}") from error
+    return len(spec["expected"] if "expected" in spec else spec["steps"])
 
 
 def main():
-    total = 0
-    for index, line in enumerate(FIXTURE.read_text().splitlines(), 1):
-        spec = json.loads(line)
-        with tempfile.TemporaryDirectory(prefix="bc-actions-") as tmp:
-            try:
-                check(spec, Path(tmp))
-            except Exception as error:
-                raise AssertionError(f"failed trace {index}") from error
-        total += len(spec["steps"])
-    print(f"{index} command traces matched across {total} states")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--extended", action="store_true",
+                        help="check every debug field and command in 965 recorded traces")
+    args = parser.parse_args()
+    if args.extended:
+        with gzip.open(FIXTURE.with_name("reference.jsonl.gz"), "rt") as source:
+            lines = list(source)
+    else:
+        lines = FIXTURE.read_text().splitlines()
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        total = sum(workers.map(verify, enumerate(lines, 1)))
+    print(f"{len(lines)} command traces matched across {total} states")
 
 
 if __name__ == "__main__":
