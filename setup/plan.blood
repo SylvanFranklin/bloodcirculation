@@ -28,7 +28,7 @@ pub fn Station.inventory(st: Station) -> Vec<SetupApp> {
         for r in a.windows {
             if r.suspended() || r.layer != 0 || r.modal { continue }
             let resizable = r.resizable && !r.dialog
-            if st.session.config.disposition(a.bundle, r.title, resizable, false).ignored { continue }
+            if st.session.config.disposition(a.bundle, r.title, resizable).ignored { continue }
             let frame = st.ledger.original(r.id) ?? r.frame
             if !on_screen(st.backend.scan.screens, frame) { continue }
             include_app(mut apps, a.bundle, frame, resizable)

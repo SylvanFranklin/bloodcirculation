@@ -44,7 +44,11 @@ priv fn idle_allowed(st: Station) -> bool {
 // Always refresh the desktop before calling. Foreground retile and tab
 // detachment bypass reuse. A queued command can interrupt a background pass
 // after observation, but never in the middle of a reveal / park transaction.
-pub fn Station.advance(mut st: Station, reuse: bool, preemptible: bool) -> Tick needs { Bridge, Files } fails { Problem } {
+@derive(Copy, Eq)
+pub enum Pass { Background, Uninterrupted, Reconcile }
+
+pub fn Station.advance(mut st: Station, mode: Pass) -> Tick needs { Bridge, Files } fails { Problem } {
+    let reuse = mode != .Reconcile
     if reuse && unchanged(st) {
         st.session.transient.cycle += 1
         st.produced += 1
@@ -53,7 +57,7 @@ pub fn Station.advance(mut st: Station, reuse: bool, preemptible: bool) -> Tick 
     let writes = st.backend.writes
     let tick = Tick { events: st.observe()? }
     if st.backend.scan.mouse_down { tick.retry_ms = 120; return tick }
-    if preemptible && Bridge.pending() != 0 { tick.retry_ms = 50; return tick }
+    if mode == .Background && Bridge.pending() != 0 { tick.retry_ms = 50; return tick }
     st.present(false)?
     st.focus()?
     if reuse && writes == st.backend.writes && idle_allowed(st) {

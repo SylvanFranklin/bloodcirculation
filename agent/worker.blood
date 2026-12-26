@@ -1,6 +1,6 @@
 namespace bloodcirculation
 
-pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails { Problem } {
+pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } {
     match line {
         "hotkey-loss" => { a.pause(true); Bridge.clear(); a.warn("Hotkeys unavailable") }
         "keymap" => {
@@ -32,9 +32,12 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails
     }
 }
 
-pub fn Agent.publish(mut a: Agent) needs { Bridge } {
+pub fn Agent.publish(mut a: Agent) needs { Bridge, Files } {
     if !a.dirty_ui { return }
-    if a.st.backend.live { let _ = try native("state", std.json.encode(a.view())) }
+    if a.st.backend.live && (try native("state", std.json.encode(a.view()))).is_err() {
+        a.warn("Could not refresh the menu. Retrying.")
+        return
+    }
     a.ui_revision = a.st.session.state.revision
     a.mode_changed = false
     a.dirty_ui = false
@@ -74,11 +77,12 @@ priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Proble
         let edit: Edit = std.json.decode(line) catch { std.json.Bad { .. } => fail problem("invalid settings event") }
         if (try a.edit(edit)).is_err() {
             a.dirty_ui = true
-            let _ = try native("notice", "Could not apply that change. Check for conflicts or invalid values.")
+            let message = "Could not apply that change. Check for conflicts or invalid values."
+            if (try native("notice", message)).is_err() { a.warn(message) }
         }
         return
     }
-    if origin == 5 { a.system_event(line)?; return }
+    if origin == 5 { a.system_event(line); return }
     if origin == 1 || origin == 2 {
         let outcome = try a.control(line)
         if outcome is .Ok(message) {
@@ -123,7 +127,7 @@ pub fn worker() -> i32 {
         }
         if outcome is .Err(e) {
             std.sys.Stdio.eprintln(e.message)
-            let _ = try native("failure", e.message)
+            if (try native("failure", e.message)).is_err() { std.sys.Stdio.eprintln("Could not display the startup error") }
             return 1
         }
         0

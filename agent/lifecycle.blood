@@ -140,23 +140,25 @@ pub fn Agent.register(mut a: Agent) needs { Bridge, Files } fails { Problem } {
     a.hotkeys = true
 }
 
-pub fn Agent.disable(mut a: Agent) needs { Bridge } {
+pub fn Agent.disable(mut a: Agent) needs { Bridge, Files } {
     a.clear_preview()
     a.automatic = false
     a.dirty_ui = true
     a.mode_changed = true
-    if a.st.backend.live { let _ = try native("disable", "") }
-    a.hotkeys = false
+    a.hotkeys = a.st.backend.live && (try native("disable", "")).is_err()
+    if a.hotkeys { a.warn("Could not release global shortcuts. Retrying.") }
     a.slide_until = 0
     a.st.session.transient.pending_tab = .None
     a.st.stable = .None
     a.st.session.launch_id = 0
 }
 
-pub fn Agent.pause(mut a: Agent, manual: bool) needs { Bridge } {
+pub fn Agent.pause(mut a: Agent, manual: bool) needs { Bridge, Files } {
     if manual { a.manually_paused = true }
     a.disable()
-    let _ = try a.st.session.release_scratchpad()
+    if (try a.st.session.release_scratchpad()).is_err() {
+        a.warn("Scratchpad windows still need recovery")
+    }
     a.restoring = !a.st.ledger.entries.is_empty()
     a.next_restore = 0
     a.remember_at = 0
@@ -206,7 +208,7 @@ pub fn Agent.ready(mut a: Agent, explicit: bool) needs { Bridge, Files } fails {
     a.mode_changed = true
 }
 
-pub fn Agent.begin_exit(mut a: Agent, intent: str) needs { Bridge } {
+pub fn Agent.begin_exit(mut a: Agent, intent: str) needs { Bridge, Files } {
     if !a.stopping.is_empty() && intent != "quit" { return }
     a.stopping = intent.clone()
     a.exit_by = a.st.session.now + (if intent == "restart" { 45000 } else { 15000 })
@@ -238,8 +240,9 @@ pub fn Agent.restore_step(mut a: Agent) needs { Bridge, Files } {
         if a.stopping == "restart" {
             a.stopping = ""
             a.restoring = false
-            a.warn("Restart cancelled. Some windows could not be restored.")
-            let _ = try a.ready(false)
+            if (try a.ready(false)).is_err() {
+                a.warn("Restart cancelled. Automatic tiling could not resume.")
+            } else if a.automatic { a.warn("Restart cancelled. Some windows could not be restored.") }
         } else {
             a.warn("Restoration timed out. Saved frames will be retried next launch.")
             a.finished = true

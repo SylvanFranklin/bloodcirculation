@@ -47,12 +47,11 @@ priv fn initial_desk(s: Session, w: Reading) -> u64 {
 }
 
 priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: Option<PlacementMemory>) fails { Problem } {
-    let rule = s.config.disposition(app.bundle, w.title, w.resizable && !w.dialog, false)
+    let rule = s.config.disposition(app.bundle, w.title, w.resizable && !w.dialog)
     let id = initial_desk(s, w)
-    let used = false
-    for old in s.state.clients {
-        if old.window.app == app.id && old.consumed_route { used = true; break }
-    }
+    let used = for old in s.state.clients {
+        if old.window.app == app.id && old.consumed_route { break true }
+    } else { false }
     let routed = rule.home != 0 && (rule.every || !used)
     let launched = s.launch_id != 0 && s.now <= s.launch_at + 10000 &&
                    std.text.eq_ignore_ascii_case(s.launch_bundle, app.bundle)
@@ -92,7 +91,7 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
                      floating: if mode == .Tile { empty_rect() } else { floating }, opened: s.now }
     s.state.clients.push(c)
     if mode == .Tile { s.state.number_tile(s.state.clients.len() - 1) }
-    if follow || (launched && s.state.shown(id)) { s.show(id, slot, false, follow)? }
+    if follow || (launched && s.state.shown(id)) { s.show(id, slot, if follow { .Command } else { .Pointer })? }
     s.touch()
 }
 
@@ -132,8 +131,8 @@ priv fn update_client(mut s: Session, i: u64, w: Reading, topology: bool) fails 
         s.touch()
     }
     if w.suspended() { return }
-    let rule = s.config.disposition(s.state.clients[i].bundle, w.title, w.resizable && !w.dialog,
-                                    s.state.clients[i].mode == .Tile)
+    let rule = s.config.disposition(s.state.clients[i].bundle, w.title,
+                                    (w.resizable && !w.dialog) || s.state.clients[i].mode == .Tile)
     let slot = s.state.clients[i].slot
     let id = s.state.clients[i].desk
     if s.state.clients[i].rule != rule {
@@ -210,7 +209,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
         if event is .WindowInserted { window, .. } && window == win { return }
     }
     let id = s.state.clients[i].desk
-    s.show(id, slot, false, false)?
+    s.show(id, slot, .Pointer)?
 }
 
 pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Problem } {

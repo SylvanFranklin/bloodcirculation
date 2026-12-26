@@ -57,7 +57,7 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
     let adjacent: u64 = 0
     if tiled && s.state.desks[id].fullscreen {
         let tiles = s.state.tiles(id)
-        if tiles.contains(slot) { adjacent = next_member(tiles, slot, leading_direction(dir), false) }
+        if tiles.contains(slot) { adjacent = next_member(tiles, slot, leading_direction(dir), .Stop) }
     } else {
         adjacent = if recent && tiled { neighbor(local, origin, dir, s.state.tile_mru) } else { neighbor(local, origin, dir, []) }
     }
@@ -111,7 +111,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         if full { s.state.desks[next].fullscreen = true }
         // A per-display move transfers the windows into the target pool,
         // leaving the source number selected, even when now empty.
-        s.show(next, if order.is_empty() { 0 } else { order[order.len() - 1] }, false, true)?
+        s.show(next, if order.is_empty() { 0 } else { order[order.len() - 1] }, .Command)?
         return
     } else {
         let old_area = s.screens[source].display.frame
@@ -122,7 +122,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         s.state.desks[id].monitor = s.selector(dest)
         s.state.lanes[source].active = replacement
         s.state.lanes[source].previous = 0
-        s.show(id, 0, false, true)?
+        s.show(id, 0, .Command)?
     }
     if focus != 0 {
         s.choose(focus, true)
@@ -162,7 +162,7 @@ priv fn target_slot(s: Session, a: Action) -> u64 fails { Problem } {
 
 priv fn destination(s: Session, a: Action, current: u64, all: bool) -> u64 {
     let d = s.monitor(current)
-    if is_step(a.arg) { return next_member(s.ordered(d, !all), current, a.arg == "prev", false) }
+    if is_step(a.arg) { return next_member(s.ordered(d, !all), current, a.arg == "prev", .Stop) }
     s.resolve(a.desk, d)
 }
 
@@ -197,13 +197,13 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
     match a.verb {
         "switch" => {
             let to = destination(s, a, id, false)
-            if to != 0 { s.activate(to, 0, !is_step(a.arg), true)? }
+            if to != 0 { s.activate(to, 0, if is_step(a.arg) { .Command } else { .Cycle })? }
         }
         "switch-target" => {
             let picked = target_slot(s, a)?
             let dest = if s.state.index(picked) is .Some(i) { s.state.clients[i].desk }
                        else { s.resolve(a.desk, s.state.display) }
-            s.activate(dest, picked, false, true)?
+            s.activate(dest, picked, .Command)?
             if picked != 0 { s.state.remember_focus(dest, picked) }
         }
         "back-and-forth" => {
@@ -211,7 +211,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             if prev == 0 || prev == s.state.visit || !s.state.desks[prev].enabled { fail problem("no previous workspace") }
             if !s.state.shown(prev) || s.state.preferred(prev) != 0 {
                 let favorite = if s.state.shown(prev) { s.state.preferred(prev) } else { 0 }
-                s.show(prev, favorite, false, true)?
+                s.show(prev, favorite, .Command)?
                 if s.state.focused == 0 && s.transient.external is .Some(w) &&
                     s.state.physical(w) is .Some(i) && s.state.visible(s.state.clients[i]) {
                     let prior = s.state.previous
@@ -243,7 +243,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                     else if s.raise_slot != 0 { s.warp = true }
                 }
                 if reveal {
-                    s.show(dest, slot, false, true)?
+                    s.show(dest, slot, .Command)?
                     s.state.remember_focus(dest, slot)
                 }
             }
@@ -279,14 +279,14 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
         "focus" => {
             if is_step(a.arg) {
                 if slot == 0 { fail problem("focused window is unavailable") }
-                let next = next_member(s.state.cycle_order(id), slot, a.arg == "prev", true)
+                let next = next_member(s.state.cycle_order(id), slot, a.arg == "prev", .Wrap)
                 if next != 0 { s.choose(next, true); s.touch() }
             } else {
                 let target = s.direction(id, slot, a.arg, true)
                 if target.desk != 0 {
                     if target.desk == id { s.choose(target.slot, true); s.touch() }
                     else {
-                        s.show(target.desk, target.slot, false, true)?
+                        s.show(target.desk, target.slot, .Command)?
                         s.state.directed_empty = s.state.focused == 0
                     }
                 }
@@ -314,9 +314,4 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
         _ => fail problem("unhandled workspace command")
     }
     s.arrange()
-}
-
-pub fn Session.act(mut s: Session, command: str) fails { Problem } {
-    let action = parse_action(command, false)?
-    s.execute(action)?
 }

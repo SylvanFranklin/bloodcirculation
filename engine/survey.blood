@@ -141,11 +141,11 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
             if s.state.physical(incoming).is_none() &&
                 sample.windows.find_index({ candidate => candidate.id == incoming && !candidate.suspended() &&
                     !candidate.dialog && candidate.layer == 0 &&
-                    !s.config.disposition(sample.bundle, candidate.title, candidate.resizable, false).ignored &&
+                    !s.config.disposition(sample.bundle, candidate.title, candidate.resizable).ignored &&
                     s.evidence.matches(s.state.clients[i].slot, candidate.frame, 2) }).is_some() { continue }
         }
         let tiled = if existing is .Some(i) { s.state.clients[i].mode == .Tile } else { false }
-        let policy = s.config.disposition(sample.bundle, w.title, w.resizable && !w.dialog, tiled)
+        let policy = s.config.disposition(sample.bundle, w.title, (w.resizable && !w.dialog) || tiled)
         if policy.ignored { continue }
         if existing.is_none() {
             if w.suspended() { continue }

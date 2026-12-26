@@ -1,5 +1,10 @@
 namespace bloodcirculation
 
+pub fn Station.command(mut st: Station, raw: str) needs { Bridge, Files } fails { Problem } {
+    let a = parse_action(raw, false)?
+    st.perform(a)?
+}
+
 pub fn simulated(dir: str, move scan: Survey, move config: Config) -> Station needs { Files, std.sys.Fs } fails { Problem } {
     let s = new_session(move config, scan.screens, 1000)?
     let st = Station { session: s, backend: Desktop { scan }, dir: dir.clone(), ledger: load_ledger(dir)? }
@@ -159,40 +164,40 @@ test "settled passes require exact observations, completed writes and stable con
         let dir = tmp.path().clone()
         defer std.r#test.TempDir.close_quiet(move tmp)
         let st = simulated(dir, desktop(), Config {})?
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         st.session.persist(dir)?
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.stable.is_some()
         let writes = st.backend.writes
-        let tick = st.advance(true, false)?
+        let tick = st.advance(.Uninterrupted)?
         assert tick.events.is_empty() && st.session.transient.cycle == 4
         assert st.backend.writes == writes && st.produced == 3
         st.backend.scan.focused = .Some(mock_window(12, 102))
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.session.state.focused == 2 && st.stable.is_none()
         st.session.persist(dir)?
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.stable.is_some()
         st.backend.scan.apps[1].windows[0].frame.x += 100
         st.backend.blocked.push(mock_window(12, 102))
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.stable.is_none() && st.failures == 1
         st.backend.blocked.clear()
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.backend.writes == writes + 2 && st.failures == 1
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.stable.is_some()
         st.session.config = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Browser'\naction='float'\ntitle_contains='Test'\n")?
         st.session.touch()
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.stable.is_none()
         st.session.persist(dir)?
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         st.backend.scan.apps[1].windows[0].title = .Some("Test")
-        let _ = st.advance(true, false)?
+        let _ = st.advance(.Uninterrupted)?
         assert st.session.state.clients[1].mode == .Float
         st.backend.scan.mouse_down = true
-        let held = st.advance(true, false)?
+        let held = st.advance(.Uninterrupted)?
         assert held.retry_ms > 0 && st.stable.is_none()
     }
 }

@@ -146,13 +146,11 @@ pub fn parking_frame(output: Rect, displays: [Rect], screens: [Rect], window: Re
             let held = rect(x, held_y, window.width, window.height)
             let candidate = rect(x, if strip { held_y } else { d.bottom() - dy }, window.width, window.height)
             let swept = rect(x, held_y, window.width, candidate.bottom() - held_y)
-            let clear = true
-            for screen in screens {
+            let clear = for screen in screens {
                 if swept.visible_on(screen) || screen.contains_center(candidate) || screen.contains_center(held) {
-                    clear = false
-                    break
+                    break false
                 }
-            }
+            } else { true }
             if clear {
                 rank = cost
                 best = candidate

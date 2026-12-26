@@ -108,7 +108,7 @@ pub struct Output {
     pub layout: str = "dwindle"
 }
 
-@derive(Copy, std.Json)
+@derive(std.Json)
 pub struct Placement {
     pub slot: u64
     pub window: Option<Window>

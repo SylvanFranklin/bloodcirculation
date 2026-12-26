@@ -117,8 +117,8 @@ pub struct Disposition {
     pub ignored: bool = false
 }
 
-pub fn Config.disposition(cfg: Config, bundle: str, title: Option<str>, resizable: bool, tiled: bool) -> Disposition {
-    let policy = Disposition { floating: (!resizable && !tiled) || default_floats(bundle) }
+pub fn Config.disposition(cfg: Config, bundle: str, title: Option<str>, tileable: bool) -> Disposition {
+    let policy = Disposition { floating: !tileable || default_floats(bundle) }
     let folded: Option<str> = .None
     for r in cfg.rules {
         if r.bundle_id is .Some(id) && !std.text.eq_ignore_ascii_case(id, bundle) { continue }

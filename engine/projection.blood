@@ -131,7 +131,12 @@ pub fn Session.handoff(mut s: Session, slot: u64) {
     s.state.previous = previous
 }
 
-pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {
+// A numbered key cycles an already-focused desk. Other explicit commands
+// keep its focus but may warp the pointer. Mouse and swipe selections do neither.
+@derive(Copy, Eq)
+pub enum Selection { Cycle, Command, Pointer }
+
+pub fn Session.show(mut s: Session, id: u64, target: u64, selection: Selection) fails { Problem } {
     s.require_desk(id)?
     let d = s.monitor(id)
     let current = s.state.active()
@@ -152,12 +157,12 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
         }
         s.state.lanes[d].previous = old
         s.state.lanes[d].active = id
-    } else if current == id && cycle && chosen == 0 {
+    } else if current == id && selection == .Cycle && chosen == 0 {
         let tiles = s.state.tiles(id)
         if !tiles.is_empty() {
             let favorite = s.state.desks[id].last
             chosen = if !tiles.contains(s.state.focused) && tiles.contains(favorite) { favorite }
-                     else { next_member(tiles, s.state.focused, false, true) }
+                     else { next_member(tiles, s.state.focused, false, .Wrap) }
             if chosen != s.state.focused { s.state.remember_focus(id, chosen) }
         }
     }
@@ -176,7 +181,7 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
             chosen = s.state.focused
         }
     }
-    if current == id && !cycle && target == 0 {
+    if current == id && selection != .Cycle && target == 0 {
         if s.state.index(s.state.focused) is .Some(i) && s.state.visible(s.state.clients[i]) &&
             s.state.clients[i].desk == id { chosen = s.state.focused }
     }
@@ -184,17 +189,17 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
     if s.transient.external is .Some(w) && s.state.physical(w) is .Some(i) &&
         s.state.clients[i].desk == id && s.state.clients[i].listed() { s.transient.guarded = .None }
     let prior = s.state.previous
-    s.choose(chosen, explicit)
+    s.choose(chosen, selection != .Pointer)
     s.state.display = d
     s.state.visit = id
     s.state.previous = prior
     s.touch()
 }
 
-pub fn Session.activate(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {
+pub fn Session.activate(mut s: Session, id: u64, target: u64, selection: Selection) fails { Problem } {
     let bundle = s.config.launch(id)
     let choice = target
-    if !bundle.is_empty() && target == 0 && (s.state.active() != id || !cycle) {
+    if !bundle.is_empty() && target == 0 && (s.state.active() != id || selection != .Cycle) {
         let live = false
         for c in s.state.clients {
             if std.text.eq_ignore_ascii_case(c.bundle, bundle) {
@@ -209,7 +214,7 @@ pub fn Session.activate(mut s: Session, id: u64, target: u64, cycle: bool, expli
         }
     }
     let directed = s.state.directed_empty
-    s.show(id, choice, cycle, explicit)?
+    s.show(id, choice, selection)?
     if s.state.focused == 0 && s.transient.external is .Some(w) &&
         s.state.physical(w) is .Some(i) && s.state.visible(s.state.clients[i]) && s.state.clients[i].desk != id {
         s.state.empty_choice = true

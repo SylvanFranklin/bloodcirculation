@@ -78,7 +78,7 @@ pub fn Station.arrangement(st: Station) -> Arrangement {
         for r in app.windows {
             if r.suspended() || r.layer != 0 || st.session.state.physical(r.id).is_some() ||
                !on_screen(st.session.screens, r.frame) { continue }
-            let ignored = st.session.config.disposition(app.bundle, r.title, r.resizable, false).ignored
+            let ignored = st.session.config.disposition(app.bundle, r.title, r.resizable).ignored
             a.windows.push(Arranged { window: r.id.window_id, pid: r.id.app.pid, bundle_id: app.bundle.clone(),
                                        frame: .Some(r.frame), role: if ignored { "ignored" } else { "unowned" } })
         }

@@ -1,6 +1,5 @@
 namespace bloodcirculation
 
-@derive(Copy)
 pub struct Applied {
     pub desired: Rect
     pub actual: Rect
@@ -116,9 +115,16 @@ priv fn commit_action(mut st: Station, move old: Checkpoint, write: Option<Confi
         st.session.dirty = true
         st.session.raise_slot = st.session.state.focused
         st.session.arrange()
-        let _ = try st.present(false)
-        if write.is_some() { let _ = try st.session.persist(st.dir) }
-        let _ = try st.focus()
+        // Try each recovery step even when another failed. The durable
+        // ledger remains authoritative until the next successful pass.
+        let presented = (try st.present(false)).is_ok()
+        let saved = write.is_none() || (try st.session.persist(st.dir)).is_ok()
+        let focused = (try st.focus()).is_ok()
+        if !presented || !saved || !focused {
+            st.failures += 1
+            st.session.dirty = true
+            fail problem("${e.message}. Some windows or saved state still need recovery.")
+        }
         fail problem(e.message)
     }
     st.focus()?
@@ -159,9 +165,4 @@ pub fn Station.pointer(mut st: Station, g: Gesture) needs { Bridge, Files } fail
         fail problem(e.message)
     }
     st.finish(move old)?
-}
-
-pub fn Station.command(mut st: Station, raw: str) needs { Bridge, Files } fails { Problem } {
-    let a = parse_action(raw, false)?
-    st.perform(a)?
 }

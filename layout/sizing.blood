@@ -53,10 +53,9 @@ priv fn adjust_pair(mut t: Layout, i: u64, other: u64, delta: i64, frames: [Rect
 }
 
 priv fn set_pixels(mut t: Layout, indices: [u64], sizes: [i64], frames: [Rect], v: bool) -> bool {
-    let changed = false
-    for j in 0..indices.len {
-        if frames[indices[j]].extent(v) != sizes[j] { changed = true; break }
-    }
+    let changed = for j in 0..indices.len {
+        if frames[indices[j]].extent(v) != sizes[j] { break true }
+    } else { false }
     if !changed { return false }
     for j in 0..indices.len { t.nodes[indices[j]].weight = std.num.max(1, sizes[j]) }
     true

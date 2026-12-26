@@ -60,6 +60,7 @@ pub fn Agent.note_input(mut a: Agent) needs { Files } {
 
 pub fn Agent.check_system(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
     a.next_check = a.st.session.now + 750
+    if !a.automatic && a.hotkeys { a.disable() }
     let before = a.sys.accessibility && a.sys.other.is_empty()
     let paused = a.should_pause()
     if a.st.backend.live {
@@ -119,7 +120,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     let was = a.st.session.state.active()
     let revisions = a.st.session.state.revision
     let writes = a.st.backend.writes
-    let tick = a.st.advance(!interactive, !interactive)?
+    let tick = a.st.advance(if interactive { .Reconcile } else { .Background })?
     for event in tick.events {
         if event is .WindowInserted { slot, window } && a.st.session.state.index(slot) is .Some(i) {
             let c = a.st.session.state.clients[i]

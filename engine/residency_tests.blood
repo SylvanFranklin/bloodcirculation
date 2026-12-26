@@ -20,14 +20,14 @@ test "repeat workspace cycles tiles and preserves floating focus on return" {
     example_add(mut s, 3, 1, .Float)
     s.arrange()
     s.state.focus(1)
-    s.activate(1, 0, true, true)?
+    s.activate(1, 0, .Cycle)?
     assert s.state.focused == 2
     s.state.focus(3)
-    s.show(6, 0, true, true)?
+    s.show(6, 0, .Cycle)?
     assert s.state.focused == 0 && s.state.previous == 1
-    s.show(1, 0, true, true)?
+    s.show(1, 0, .Cycle)?
     assert s.state.focused == 3 && s.state.previous == 6
-    s.show(1, 0, true, true)?
+    s.show(1, 0, .Cycle)?
     // Repeat from a float returns to the previously cycled tile.
     assert s.state.focused == 2
     s.state.validate()?
@@ -44,9 +44,9 @@ test "pin, float, retile, Scratchpad rotation and lab shutdown preserve ownershi
     assert s.state.clients[0].target.width == 720
     assert s.state.clients[0].target.height == 702
     s.float_window(1, true)?
-    s.show(2, 0, false, true)?
+    s.show(2, 0, .Command)?
     assert s.state.visible(s.state.clients[0])
-    s.show(1, 1, false, true)?
+    s.show(1, 1, .Command)?
     s.float_window(1, false)?
     assert s.state.clients[0].mode == .Tile
     s.scratchpad(true)?
@@ -57,7 +57,7 @@ test "pin, float, retile, Scratchpad rotation and lab shutdown preserve ownershi
     s.scratchpad(false)?
     s.scratchpad(false)?
     assert s.state.focused == 2
-    s.show(2, 0, false, true)?
+    s.show(2, 0, .Command)?
     assert !s.state.visible(s.state.clients[1])
     s.state.validate()?
     s.release_scratchpad()?

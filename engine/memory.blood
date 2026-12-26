@@ -225,7 +225,7 @@ pub fn Session.recall(mut s: Session, scan: Survey, events: [Decision]) -> Map<W
             let mi: u64 = 0
             for p in 0..pending.len() {
                 let .Some(w) = app.windows.get_view(pending[p]) else { continue }
-                let rule = s.config.disposition(app.bundle, w.title, w.resizable, false)
+                let rule = s.config.disposition(app.bundle, w.title, w.resizable)
                 for j in 0..old.windows.len() {
                     if s.recalls[idx].claimed.contains(j) { continue }
                     if rule.home != 0 && old.windows[j].workspace.id != rule.home { continue }

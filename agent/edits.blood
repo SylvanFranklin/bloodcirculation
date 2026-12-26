@@ -114,15 +114,15 @@ pub fn Document.adjust(mut target: Document, e: Edit) fails { Problem } {
             let n = d.config.rules.len()
             let i = e.index
             if i == 0 || i > n { fail problem("unknown rule") }
-            let target = match e.args.get(0) ?? "" {
+            let destination = match e.args.get(0) ?? "" {
                 "up" => i - 1
                 "down" => i + 1
                 _ => fail problem("expected up or down")
             }
-            if target == 0 || target > n { fail problem("no adjacent rule") }
+            if destination == 0 || destination > n { fail problem("no adjacent rule") }
             let r = d.config.rules[i - 1].clone()
             let _ = rules_action(mut d, ["remove", "$i"], false)?
-            d.source = insert_table(d.source, "rules", target - 1, n - 1, rule_body(r, "\n"), rule_body(r, ", "))?
+            d.source = insert_table(d.source, "rules", destination - 1, n - 1, rule_body(r, "\n"), rule_body(r, ", "))?
         }
         "workspaces" => { let _ = workspaces_action(mut d, e.args, false)? }
         "order" => set_path(mut d, "settings.workspace_order", if e.order.is_empty() { "" } else { std.json.encode(e.order) })?
@@ -143,7 +143,10 @@ pub fn Agent.edit(mut a: Agent, e: Edit) needs { std.sys.Fs, Files, Bridge } fai
         let _ = native("try-hotkeys", "{\"keys\":${std.json.encode(plan)}}")?
     }
     if (try d.commit(old)).is_err() {
-        if a.automatic && e.group == "shortcuts" { let _ = try a.register() }
+        if a.automatic && e.group == "shortcuts" && (try a.register()).is_err() {
+            a.pause(true)
+            a.warn("Could not restore the previous shortcuts. Automatic tiling paused.")
+        }
         fail problem("Settings changed on disk. Please retry.")
     }
     a.refresh_config()?

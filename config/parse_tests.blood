@@ -8,12 +8,12 @@ test "annotated config, ordered route rules and built-in dispositions" {
         assert c.enabled(14) && !c.enabled(15)
         assert c.monitor(9) == "main" && c.monitor(10) == "secondary"
         assert c.launch(2) == "com.tinyspeck.slackmacgap"
-        assert c.disposition("COM.APPLE.Stickies", .None, false, false).forced_tile
-        assert c.disposition("com.apple.Calculator", .None, true, false).floating
-        let routed = c.disposition("com.apple.safari", .Some("WORK — planner"), false, false)
+        assert c.disposition("COM.APPLE.Stickies", .None, false).forced_tile
+        assert c.disposition("com.apple.Calculator", .None, true).floating
+        let routed = c.disposition("com.apple.safari", .Some("WORK — planner"), false)
         assert routed.home == 3 && routed.every && routed.floating
-        assert c.disposition("com.granola.app", .None, true, true).ignored
-        assert !c.disposition("example.test", .None, false, true).floating
+        assert c.disposition("com.granola.app", .None, true).ignored
+        assert !c.disposition("example.test", .None, true).floating
     }
 }
 
@@ -40,7 +40,7 @@ action="pin"
     assert cfg.settings.gaps == Gaps { top: 20, bottom: 20, right: 20 }
     assert cfg.settings.trackpad_swipe_fingers == 3 && cfg.lab("scratchpad")
     assert cfg.labs.len() == 1
-    let pol = cfg.disposition("com.example.test", .Some("File"), true, false)
+    let pol = cfg.disposition("com.example.test", .Some("File"), true)
     assert pol.home == 28 && !pol.pinned && pol.every
     assert cfg.ordered()[0] == 28
 }

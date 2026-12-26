@@ -1,7 +1,9 @@
 namespace bloodcirculation
 
-pub fn Agent.clear_preview(mut a: Agent) needs { Bridge } {
-    if a.previewing && a.st.backend.live { let _ = try native("preview", "null") }
+pub fn Agent.clear_preview(mut a: Agent) needs { Bridge, Files } {
+    if a.previewing && a.st.backend.live && (try native("preview", "null")).is_err() {
+        a.warn("Could not dismiss the drag preview")
+    }
     a.previewing = false
     a.preview_target = empty_rect()
 }

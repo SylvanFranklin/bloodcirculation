@@ -117,7 +117,7 @@ pub fn Session.preview(s: Session, g: Gesture) -> State fails { Problem } {
     clone.state
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 pub struct SwipePosition {
     pub desk: u64 = 0
     pub origin: u64 = 0
@@ -162,7 +162,7 @@ pub fn Session.interact(mut s: Session, g: Gesture) fails { Problem } {
         let dest = if g.kind == "swipe" { s.swipe(g) } else { g.desk }
         if dest == 0 || (g.kind == "swipe" && s.state.shown(dest)) { return }
         s.require_desk(dest)?
-        s.activate(dest, 0, false, false)?
+        s.activate(dest, 0, .Pointer)?
         s.arrange()
         return
     }
@@ -187,14 +187,14 @@ pub fn Session.interact(mut s: Session, g: Gesture) fails { Problem } {
             }
             s.choose(slot, false)
         } else if s.state.clients[i].mode == .Pin { s.choose(slot, false) }
-        else { s.show(id, slot, false, false)? }
+        else { s.show(id, slot, .Pointer)? }
     } else if g.kind == "bring" || g.kind == "place" {
         let target = if g.desk == 0 { s.state.active() } else { g.desk }
         if s.state.clients[i].mode == .Pin { s.float_window(slot, true)? }
         s.relocate(slot, target, true)?
         let tile = s.state.clients[i].mode == .Tile
         if (g.action == "float" && tile) || (g.action == "tile" && !tile) { s.float_window(slot, false)? }
-        if g.kind == "bring" { s.show(target, slot, false, false)? }
+        if g.kind == "bring" { s.show(target, slot, .Pointer)? }
     } else if g.kind == "overlay" || g.kind == "toggle" {
         if !visible { fail problem("show this workspace first") }
         if g.action == "move" { s.relocate(slot, g.desk, true)? }

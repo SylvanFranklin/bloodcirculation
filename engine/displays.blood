@@ -63,7 +63,7 @@ pub fn Session.next_display(s: Session, current: u64, target: str) -> u64 fails 
         let k = s.screens[b].display.frame
         if r.x == k.x { std.Ord.cmp(r.y, k.y) } else { std.Ord.cmp(r.x, k.x) }
     }
-    next_member(indices, current, target == "prev", true)
+    next_member(indices, current, target == "prev", .Wrap)
 }
 
 pub fn Session.replacement(s: Session, display: u64, exclude: u64, prior: u64) -> u64 {

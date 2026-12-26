@@ -1,5 +1,10 @@
 namespace bloodcirculation
 
+pub fn Session.act(mut s: Session, command: str) fails { Problem } {
+    let action = parse_action(command, false)?
+    s.execute(action)?
+}
+
 test "cross-display moves, focus and exact window targeting" {
     let s = new_session(Config {}, test_screens(), 0)?
     example_add(mut s, 1, 1, .Tile)

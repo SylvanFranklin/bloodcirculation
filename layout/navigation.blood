@@ -79,16 +79,19 @@ pub fn closest(tiles: [SlotFrame], r: Rect) -> u64 {
     best
 }
 
-pub fn next_member(order: [u64], current: u64, backward: bool, wrap: bool) -> u64 {
+@derive(Copy, Eq)
+pub enum AtEnd { Wrap, Stop }
+
+pub fn next_member(order: [u64], current: u64, backward: bool, edge: AtEnd) -> u64 {
     if order.len == 0 { return 0 }
     for i in 0..order.len {
         if order[i] != current { continue }
         if backward {
             if i > 0 { return order[i - 1] }
-            return if wrap { order[order.len - 1] } else { 0 }
+            return if edge == .Wrap { order[order.len - 1] } else { 0 }
         }
         if i + 1 < order.len { return order[i + 1] }
-        return if wrap { order[0] } else { 0 }
+        return if edge == .Wrap { order[0] } else { 0 }
     }
     if backward { order[order.len - 1] } else { order[0] }
 }
@@ -102,8 +105,8 @@ test "directional focus uses local recency but never skips a nearer edge" {
     assert neighbor(cells, origin, "right", [3, 2, 1]) == 2
     assert neighbor(cells, origin, "left", [1]) == 0
     assert neighbor(cells, cells[0].value, "down", []) == 2
-    assert next_member([1, 2, 3], 1, true, true) == 3
-    assert next_member([1, 2, 3], 1, true, false) == 0
+    assert next_member([1, 2, 3], 1, true, .Wrap) == 3
+    assert next_member([1, 2, 3], 1, true, .Stop) == 0
 }
 
 // Floating origins can overlap every tile. In this case use the closest
