@@ -1,6 +1,7 @@
 #import "Circulation.h"
 #import <dlfcn.h>
 #import <unistd.h>
+#import <stdatomic.h>
 
 static const float kReadTimeout = .14f;
 static const float kWriteTimeout = .20f;
@@ -147,6 +148,33 @@ static BCDict readWindow(AXUIElementRef element, BCDict identity, BCDict server,
     return r;
 }
 
+// Read the window list and its focus in a single message. Some AX
+// providers support individual attributes only. Keep the same fallback
+// and never turn a failed read into evidence that all windows closed.
+static id appWindows(AXUIElementRef app, id *focused, AXError *error) {
+    static NSArray *keys;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ keys = @[@"AXWindows", @"AXFocusedWindow"]; });
+    CFArrayRef values = NULL;
+    *error = AXUIElementCopyMultipleAttributeValues(app, (__bridge CFArrayRef)keys, 0, &values);
+    NSArray *results = CFBridgingRelease(values);
+    if (!*error && results.count == 2) {
+        if ([results[0] isKindOfClass:NSArray.class]) {
+            if (BCElement(results[1])) *focused = results[1];
+            return results[0];
+        }
+        AXError status = 0;
+        if (unpack(results[0], kAXValueAXErrorType, &status) && messagingError(status)) {
+            *error = status;
+            return nil;
+        }
+    }
+    if (messagingError(*error)) return nil;
+    id windows = attr(app,@"AXWindows",error);
+    if ([windows isKindOfClass:NSArray.class]) *focused = BCAttribute(app,@"AXFocusedWindow");
+    return windows;
+}
+
 static BCDict readApp(NSRunningApplication *app, BCDict identifier, NSDictionary *server, NSNumber *frontPID, BOOL displayed) {
     @autoreleasepool {
         pid_t pid = app.processIdentifier;
@@ -155,7 +183,8 @@ static BCDict readApp(NSRunningApplication *app, BCDict identifier, NSDictionary
         if (!ax) return @{@"id":identifier, @"bundle":bundle, @"status":@"unavailable"};
         AXUIElementSetMessagingTimeout(ax,kReadTimeout);
         AXError err = 0;
-        id windows = attr(ax,@"AXWindows",&err);
+        id focusedElement = nil;
+        id windows = appWindows(ax,&focusedElement,&err);
         BOOL incomplete = err && err != kAXErrorNoValue && err != kAXErrorAttributeUnsupported;
         BOOL accessory = app.activationPolicy == NSApplicationActivationPolicyAccessory;
         BOOL hidden = app.hidden;
@@ -163,7 +192,7 @@ static BCDict readApp(NSRunningApplication *app, BCDict identifier, NSDictionary
         CGWindowID focused = 0;
         BOOL listed = NO;
         if (!incomplete && [windows isKindOfClass:NSArray.class]) {
-            id f = BCAttribute(ax,@"AXFocusedWindow");
+            id f = focusedElement;
             if (BCElement(f)) focused = BCWindowNumber((__bridge AXUIElementRef)f);
             NSMutableSet *seen = [NSMutableSet set];
             NSArray *ordered = BCElement(f) ? [@[f] arrayByAddingObjectsFromArray:windows] : windows;
@@ -231,7 +260,8 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
         kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID)) : BCServerList();
     if (!list || !screens.count) return BCError(@"Window server is unavailable");
     NSMutableDictionary *server = [NSMutableDictionary dictionaryWithCapacity:list.count];
-    NSMutableSet *owners = [NSMutableSet set], *visibleOwners = [NSMutableSet set];
+    NSCountedSet *owners = [NSCountedSet set];
+    NSMutableSet *visibleOwners = [NSMutableSet set];
     NSMutableArray *present = [NSMutableArray array], *order = [NSMutableArray array];
     for (BCDict info in list) {
         NSNumber *number = info[(__bridge NSString *)kCGWindowNumber];
@@ -291,22 +321,42 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
         [samples addObject:@{@"id":key,@"bundle":app.bundleIdentifier ?: @"unknown",@"status":@"unavailable"}];
     }
     NSNumber *pid = @(front.processIdentifier);
-    // Values are collected in stable NSWorkspace order, even though each
-    // independent AX server is read in parallel. Bound contention on launch.
+    // Start the next read as soon as an AX server answers. Waiting for
+    // batches in lockstep makes one slow app stall the entire next batch.
+    // Store results in NSWorkspace order, independent of completion order.
     NSUInteger n = eligible.count;
-    for (NSUInteger base = 0; base < n; base += 8) {
-        if (!interactive && BCPort.pending && BCPort.pending()) { response[@"complete"] = @NO; break; }
-        NSArray *input = [samples subarrayWithRange:NSMakeRange(base,MIN(8,n-base))];
-        dispatch_apply(input.count,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t index) {
+    NSArray *input = [samples copy];
+    // Start the most window-heavy applications first. AX capability
+    // queries are per-window, and a large app can dominate the tail.
+    NSMutableArray<NSNumber *> *queue = [NSMutableArray arrayWithCapacity:n];
+    for (NSUInteger i = 0; i < n; ++i) [queue addObject:@(i)];
+    [queue sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        NSUInteger x = [owners countForObject:input[a.unsignedIntegerValue][@"id"][@"pid"]];
+        NSUInteger y = [owners countForObject:input[b.unsignedIntegerValue][@"id"][@"pid"]];
+        return x == y ? [a compare:b] : x > y ? NSOrderedAscending : NSOrderedDescending;
+    }];
+    __block _Atomic NSUInteger next = 0;
+    __block _Atomic bool interrupted = false;
+    dispatch_apply(MIN(4,n),dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t task) {
+        (void)task;
+        for (;;) {
+            NSUInteger position = atomic_fetch_add_explicit(&next,1,memory_order_relaxed);
+            if (position >= n) return;
+            NSUInteger index = queue[position].unsignedIntegerValue;
+            if (!interactive && BCPort.pending && BCPort.pending()) {
+                atomic_store_explicit(&interrupted,true,memory_order_relaxed);
+                return;
+            }
             @autoreleasepool {
                 BCDict sample = nil;
-                @try { sample = readApp(eligible[base+index],input[index][@"id"],server,pid,
-                                          [visibleOwners containsObject:input[index][@"id"][@"pid"]]); }
+                @try { sample = readApp(eligible[index],input[index][@"id"],server,pid,
+                                         [visibleOwners containsObject:input[index][@"id"][@"pid"]]); }
                 @catch (NSException *exception) { (void)exception; }
-                if (sample) @synchronized(samples) { samples[base+index] = sample; }
+                if (sample) @synchronized(samples) { samples[index] = sample; }
             }
-        });
-    }
+        }
+    });
+    if (atomic_load_explicit(&interrupted,memory_order_relaxed)) response[@"complete"] = @NO;
     for (BCDict app in samples) {
         if ([app[@"id"] isEqual:foreground] && [app[@"focused"] unsignedIntValue]) {
             response[@"focused"] = @{@"app":foreground,@"window_id":app[@"focused"]};

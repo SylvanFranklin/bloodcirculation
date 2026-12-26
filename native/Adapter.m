@@ -50,7 +50,6 @@ NSPoint BCPointer(void) {
 NSArray *BCScreens(void) {
     __block NSMutableArray *screens = [NSMutableArray array];
     BCMainSync(^{
-        (void)NSApplication.sharedApplication;
         NSArray<NSScreen *> *connected = NSScreen.screens;
         CGFloat top = NSMaxY(connected.firstObject.frame);
         for (NSScreen *s in connected) {
