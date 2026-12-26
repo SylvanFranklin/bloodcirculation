@@ -1,0 +1,101 @@
+namespace bloodcirculation
+
+@derive(Copy)
+pub struct Applied {
+    pub desired: Rect
+    pub actual: Rect
+    pub time: u64
+}
+
+pub struct Station {
+    pub session: Session
+    pub ledger: Ledger
+    pub backend: Desktop
+    pub dir: str
+    pub accepted: Map<Window, Applied> = Map.new()
+    pub parks: Map<Window, u64> = Map.new()
+    pub defer_heal: u64 = 0
+    pub produced: u64 = 0
+    pub failures: u64 = 0
+}
+
+pub fn Station.observe(mut st: Station) -> Vec<Decision> needs { Files } fails { Problem } {
+    if st.backend.scan.sleeping || st.backend.scan.overview { return [] }
+    if st.backend.scan.screens != st.session.screens {
+        st.defer_heal = st.session.now + 2000
+        st.accepted = Map.new()
+    }
+    if !st.backend.scan.mouse_down && !st.ledger.entries.is_empty() { st.reappeared()? }
+    let events = st.session.ingest(st.backend.scan)?
+    for e in events {
+        match e {
+            .WindowRemoved { window, .. } => {
+                let _ = st.accepted.remove(window)
+                let _ = st.parks.remove(window)
+            }
+            .NativeTabReplaced { previous, current, .. } => {
+                let _ = st.accepted.remove(previous)
+                if st.ledger.original(previous) is .Some(original) {
+                    // The incoming tab may already be at the parking corner.
+                    // Give it recovery coverage before the old identity retires.
+                    st.ledger.reserve([Parked { key: current, value: original }])?
+                }
+            }
+            _ => ()
+        }
+    }
+    events
+}
+
+pub fn Station.focus(mut st: Station) needs { Bridge } fails { Problem } {
+    let slot = st.session.raise_slot
+    let warp = if st.session.warp { st.session.config.settings.mouse_follows_focus.clone() } else { "off" }
+    st.session.raise_slot = 0
+    st.session.warp = false
+    if slot == 0 && warp == "off" { return }
+    let d = st.session.state.display
+    let display = st.session.screens[d].display.frame
+    let request = FocusRequest { id: .None, frame: display, display, warp, raise: false }
+    if st.session.state.index(slot) is .Some(i) && st.session.state.visible(st.session.state.clients[i]) {
+        let .Some(c) = st.session.state.clients.get_view(i) else { return }
+        request.id = .Some(c.window)
+        request.frame = if c.frame.valid() { c.frame } else { c.target }
+        request.raise = true
+    }
+    st.backend.focus(request)?
+}
+
+pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } fails { Problem } {
+    let before = st.session.state.clone()
+    let prior = st.session.launch_id
+    let pending = st.session.launch_bundle.clone()
+    let at = st.session.launch_at
+    let outcome = try {
+        st.session.execute(action)?
+        st.present(true)?
+        st.session.persist(st.dir)?
+    }
+    if outcome is .Err(e) {
+        // A missing reveal acknowledgement never authorizes hiding the
+        // outgoing workspace. Re-park any partial arrivals at their old desks.
+        st.session.state = move before
+        st.session.launch_id = prior
+        st.session.launch_bundle = move pending
+        st.session.launch_at = at
+        st.session.dirty = true
+        st.session.warp = false
+        st.session.raise_slot = st.session.state.focused
+        st.session.arrange()
+        let _ = try st.present(false)
+        let _ = try st.focus()
+        fail problem(e.message)
+    }
+    st.focus()?
+    if st.session.launch_id != 0 && (prior != st.session.launch_id || st.session.launch_at != at) &&
+        st.backend.live { let _ = native("launch", st.session.launch_bundle)? }
+}
+
+pub fn Station.command(mut st: Station, raw: str) needs { Bridge, Files } fails { Problem } {
+    let a = parse_action(raw, false)?
+    st.perform(a)?
+}

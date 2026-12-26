@@ -1,0 +1,85 @@
+namespace bloodcirculation
+
+priv fn recover_frame(screens: [Screen], f: Rect) -> Rect {
+    if screen_at(screens, f.cx(), f.cy()).is_some() { return f }
+    let main = screens[0].display.frame
+    main.centered(f.width, f.height)
+}
+
+// Pause and exit recover every reachable record. Ordinary passes only
+// recover orphans (e.g. a removed rule or a stale workspace-state file).
+pub fn Station.recover(mut st: Station, all: bool) -> u64 needs { Bridge, Files } fails { Problem } {
+    if st.backend.scan.sleeping || st.backend.scan.overview || st.ledger.entries.is_empty() { return st.ledger.entries.len() }
+    let moves: Vec<Motion> = []
+    let confirmed: Vec<Window> = []
+    let attempted: u64 = 0
+    for p in st.ledger.entries {
+        if !all && st.session.state.physical(p.key).is_some() { continue }
+        attempted += 1
+        if st.backend.scan.gone(p.key) { confirmed.push(p.key); continue }
+        let .Some((i, j)) = st.backend.scan.locate(p.key) else { continue }
+        if st.backend.scan.apps[i].status != "complete" { continue }
+        let .Some(w) = st.backend.scan.apps[i].windows.get_view(j) else { continue }
+        if w.inactive || w.fullscreen { continue }
+        let frame = recover_frame(st.backend.scan.screens, p.value)
+        moves.push(Motion { id: p.key, frame, operation: .Restore, resize: false })
+    }
+    let results = st.backend.apply(moves)?
+    for i in 0..results.len() {
+        if results[i].arrived(moves[i], st.backend.scan.screens) {
+            confirmed.push(results[i].id)
+            if st.session.state.physical(results[i].id) is .Some(j) { st.session.state.clients[j].frame = results[i].frame }
+        }
+    }
+    st.ledger.confirm(confirmed)?
+    for key in confirmed { let _ = st.parks.remove(key) }
+    attempted - confirmed.len()
+}
+
+priv fn summoned(scan: Survey, w: Window) -> bool {
+    if scan.frontmost != .Some(w.app) { return false }
+    if scan.focused is .Some(focus) { return focus == w }
+    if scan.sample(w.app) is .Some(i) {
+        for r in scan.apps[i].windows { if r.fullscreen { return false } }
+    }
+    true
+}
+
+// Reasserted background bounds are usually Electron restoring its own saved
+// size. A deliberate summons or repeated reappearance is different. After
+// two honors within five minutes the application wins for this session.
+pub fn Station.reappeared(mut st: Station) needs { Files } fails { Problem } {
+    let now = st.session.now
+    if now < st.defer_heal || now < st.session.transient.focus_until { return }
+    let honor: Vec<Window> = []
+    for p in st.ledger.entries {
+        let .Some(i) = st.session.state.physical(p.key) else { continue }
+        if st.session.state.visible(st.session.state.clients[i]) || st.session.state.clients[i].mode == .Scratch { continue }
+        let .Some(r) = st.backend.scan.reading(p.key) else { continue }
+        if r.suspended() { continue }
+        let last = st.parks.get(p.key) ?? 0
+        if last != 0 && now < last + 350 { continue }
+        if !on_screen(st.backend.scan.screens, r.frame) {
+            if last != 0 && now > last + 2000 { st.session.state.clients[i].refused = 0 }
+            continue
+        }
+        if !summoned(st.backend.scan, p.key) && st.session.state.clients[i].refused < 3 { continue }
+        let d = screen_at(st.session.screens, r.frame.cx(), r.frame.cy()) ?? st.session.state.display
+        let desk = st.session.state.lanes[d].active
+        if desk != 0 { honor.push(p.key) }
+    }
+    st.ledger.confirm(honor)?
+    for w in honor {
+        let .Some(i) = st.session.state.physical(w) else { continue }
+        let .Some(r) = st.backend.scan.reading(w) else { continue }
+        let d = screen_at(st.session.screens, r.frame.cx(), r.frame.cy()) ?? st.session.state.display
+        let desk = st.session.state.lanes[d].active
+        let slot = st.session.state.clients[i].slot
+        let previous = st.session.state.clients[i].honored
+        st.session.relocate(slot, desk, false)?
+        if previous != 0 && now <= previous + 300000 { st.session.state.clients[i].exempt = true }
+        st.session.state.clients[i].honored = now
+        st.session.state.clients[i].refused = 0
+        let _ = st.parks.remove(w)
+    }
+}

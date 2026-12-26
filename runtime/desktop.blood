@@ -1,0 +1,155 @@
+namespace bloodcirculation
+
+@derive(Copy, std.Json, Eq, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Operation { Place, Reveal, Park, Restore, Rescue, Preview }
+
+@derive(Copy, std.Json, Eq)
+pub struct Motion {
+    pub id: Window
+    pub frame: Rect
+    pub operation: Operation
+    pub resize: bool = true
+}
+
+@derive(Copy, std.Json)
+pub struct Receipt {
+    pub id: Window
+    pub frame: Rect = empty_rect()
+    pub verified: bool = false
+}
+
+@derive(std.Json)
+pub struct FocusRequest {
+    pub id: Option<Window>
+    pub frame: Rect
+    pub display: Rect
+    pub warp: str
+    pub raise: bool
+}
+
+// Both the real adapter and the deterministic desktop exercise the same
+// planner and confirmation logic. A simulated session cannot call AppKit.
+pub struct Desktop {
+    pub live: bool = false
+    pub scan: Survey = Survey { screens: [] }
+    pub blocked: Vec<Window> = []
+    pub limits: Map<Window, Rect> = Map.new()
+    pub history: Vec<Motion> = []
+    pub simulated_focus: Option<FocusRequest> = .None
+    pub writes: u64 = 0
+    pub surveys: u64 = 0
+}
+
+pub fn Survey.locate(scan: Survey, w: Window) -> Option<(u64, u64)> {
+    let .Some(i) = scan.sample(w.app) else { return .None }
+    let .Some(j) = scan.apps[i].windows.find_index({ r => r.id == w }) else { return .None }
+    .Some((i, j))
+}
+
+// App enumeration and the window server list are separate witnesses.
+// Preserve the record on a timeout, a sleep transition, or a hidden Space.
+pub fn Survey.gone(scan: Survey, w: Window) -> bool {
+    if !scan.complete || scan.overview || scan.sleeping { return false }
+    if scan.sample(w.app) is .Some(i) {
+        if scan.apps[i].status == "terminated" { return true }
+        if scan.apps[i].status != "complete" || scan.locate(w).is_some() { return false }
+    }
+    !scan.present.contains(w.window_id)
+}
+
+pub fn Survey.checked(scan: Survey) fails { Problem } {
+    if scan.screens.is_empty() || scan.screens.len() > 8 { fail problem("no usable display configuration") }
+    let ids: Set<Window> = Set.new()
+    let processes: Set<App> = Set.new()
+    for a in scan.apps {
+        if a.id.pid <= 0 || !processes.insert(a.id) || a.bundle.len() > 1024 { fail problem("invalid app sample") }
+        for r in a.windows {
+            if r.id.app != a.id || r.id.window_id == 0 || !ids.insert(r.id) || !r.frame.valid() {
+                fail problem("invalid window reading")
+            }
+        }
+    }
+}
+
+pub fn read_survey(data: str) -> Survey fails { Problem } {
+    let scan: Survey = std.json.decode(data) catch {
+        std.json.Bad { at, .. } => fail problem("malformed desktop sample at byte $at")
+    }
+    scan.checked()?
+    scan
+}
+
+pub fn Desktop.refresh(mut backend: Desktop, preemptible: bool) needs { Bridge } fails { Problem } {
+    if backend.live {
+        let data = native("survey", if preemptible { "background" } else { "interactive" })?
+        backend.scan = read_survey(data)?
+    }
+    backend.surveys += 1
+}
+
+pub fn Desktop.focus(mut backend: Desktop, request: FocusRequest) needs { Bridge } fails { Problem } {
+    if backend.live {
+        let _ = native("focus", std.json.encode(request))?
+        return
+    }
+    backend.simulated_focus = .Some(request.clone())
+    if request.id is .Some(w) && backend.scan.locate(w) is .Some((i, _)) {
+        backend.scan.frontmost = .Some(w.app)
+        backend.scan.focused = .Some(w)
+        backend.scan.apps[i].focused = w.window_id
+        backend.scan.order.retain { n => n != w.window_id }
+        backend.scan.order.insert(0, w.window_id) ?? ()
+    }
+}
+
+priv fn simulate_batch(mut backend: Desktop, moves: [Motion]) -> Vec<Receipt> {
+    let replies: Vec<Receipt> = []
+    for m in moves {
+        if backend.history.len() >= 4096 { backend.history.clear() }
+        backend.history.push(m)
+        let r = Receipt { id: m.id }
+        if backend.scan.locate(m.id) is .Some((i, j)) {
+            let prev = backend.scan.apps[i].windows[j].frame
+            r.frame = prev
+            if !backend.blocked.contains(m.id) && backend.scan.apps[i].status == "complete" {
+                r.frame = m.frame
+                if !m.resize || !backend.scan.apps[i].windows[j].resizable {
+                    r.frame.width = prev.width
+                    r.frame.height = prev.height
+                }
+                if backend.limits.lookup(m.id) is .Some(minimum) {
+                    r.frame.width = std.num.max(r.frame.width, minimum.width)
+                    r.frame.height = std.num.max(r.frame.height, minimum.height)
+                }
+                r.verified = true
+            }
+        }
+        replies.push(r)
+    }
+    replies
+}
+
+pub fn Desktop.apply(mut backend: Desktop, moves: Vec<Motion>) -> Vec<Receipt> needs { Bridge } fails { Problem } {
+    if moves.is_empty() { return [] }
+    for m in moves { if !m.frame.valid() { fail problem("refused invalid placement") } }
+    let replies: Vec<Receipt> = if backend.live {
+        let result = native("apply", std.json.encode(moves))?
+        std.json.decode(result) catch { std.json.Bad { .. } => fail problem("invalid frame confirmation") }
+    } else { simulate_batch(mut backend, moves) }
+    if replies.len() != moves.len() { fail problem("incomplete frame confirmations") }
+    for n in 0..moves.len() {
+        let r = replies[n]
+        if r.id != moves[n].id || (r.verified && !r.frame.valid()) { fail problem("mismatched frame confirmation") }
+        if r.verified && backend.scan.locate(r.id) is .Some((i, j)) {
+            backend.scan.apps[i].windows[j].frame = r.frame
+        }
+    }
+    backend.writes += moves.len()
+    replies
+}
+
+pub fn Receipt.arrived(r: Receipt, request: Motion, screens: [Screen]) -> bool {
+    r.verified && on_screen(screens, r.frame) && (r.frame.x - request.frame.x).abs() <= 64 &&
+        (r.frame.y - request.frame.y).abs() <= 64
+}

@@ -39,6 +39,8 @@ pub struct Survey {
     pub overview: bool = false
     pub complete: bool = true
     pub order: Vec<u32> = []
+    pub present: Vec<u32> = []
+    pub sleeping: bool = false
 }
 
 pub fn Survey.sample(scan: Survey, app: App) -> Option<u64> {

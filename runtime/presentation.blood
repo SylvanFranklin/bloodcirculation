@@ -1,0 +1,146 @@
+namespace bloodcirculation
+
+priv fn safe_to_act(scan: Survey, w: Window) -> bool {
+    let .Some((i, j)) = scan.locate(w) else { return false }
+    scan.apps[i].status == "complete" && !scan.apps[i].windows[j].suspended()
+}
+
+priv fn modal_requests(st: Station, mut out: Vec<Motion>) {
+    for app in st.backend.scan.apps {
+        if app.status != "complete" { continue }
+        for r in app.windows {
+            if !r.modal || (r.layer != 3 && r.layer != 8) || r.suspended() || on_screen(st.session.screens, r.frame) { continue }
+            let id: u64 = 0
+            for c in st.session.state.clients {
+                if c.window.app == app.id && st.session.state.visible(c) { id = c.desk; break }
+            }
+            if id == 0 && st.backend.scan.frontmost == .Some(app.id) { id = st.session.state.active() }
+            if id == 0 { continue }
+            let frame = st.session.area(id).centered(r.frame.width, r.frame.height)
+            out.push(Motion { id: r.id, frame, operation: .Rescue, resize: false })
+        }
+    }
+}
+
+priv fn visible_requests(st: Station, strict: bool) -> Vec<Motion> fails { Problem } {
+    let out: Vec<Motion> = []
+    for c in st.session.state.clients {
+        if !st.session.state.visible(c) || !c.target.valid() { continue }
+        let parked = st.ledger.original(c.window).is_some()
+        if !safe_to_act(st.backend.scan, c.window) {
+            if strict && parked { fail problem("cannot confirm the incoming workspace yet") }
+            continue
+        }
+        let .Some((i, j)) = st.backend.scan.locate(c.window) else { continue }
+        let actual = st.backend.scan.apps[i].windows[j].frame
+        if !parked {
+            if actual.near(c.target, 2) { continue }
+            if st.accepted.lookup(c.window) is .Some(last) && last.desired == c.target && last.actual.near(actual, 2) {
+                continue
+            }
+        }
+        let motion = Motion { id: c.window, frame: c.target, resize: c.resizable,
+                            operation: if parked { .Reveal } else { .Place } }
+        out.push(motion)
+    }
+    modal_requests(st, mut out)
+    out
+}
+
+priv fn learn(mut st: Station, request: Motion, receipt: Receipt) -> bool {
+    let .Some(i) = st.session.state.physical(request.id) else { return false }
+    let actual = receipt.frame
+    st.session.state.clients[i].frame = actual
+    if !receipt.verified { return false }
+    let goal = request.frame
+    if (actual.x - goal.x).abs() <= 64 && (actual.y - goal.y).abs() <= 64 {
+        st.accepted.insert(request.id, Applied { desired: goal, actual, time: st.session.now })
+    }
+    if !request.resize || st.session.state.clients[i].mode != .Tile ||
+        st.session.state.desks[st.session.state.clients[i].desk].fullscreen { return false }
+    let previous = st.session.state.clients[i].minimum
+    let next = previous
+    if actual.width > goal.width + 2 { next.width = actual.width }
+    if actual.height > goal.height + 2 { next.height = actual.height }
+    if next == previous { return false }
+    st.session.state.clients[i].minimum = next
+    true
+}
+
+priv fn reveal(mut st: Station, strict: bool) -> bool needs { Bridge, Files } fails { Problem } {
+    let moves = visible_requests(st, strict)?
+    let results = st.backend.apply(moves)?
+    let learned = false
+    let rejected = false
+    let confirmed: Vec<Window> = []
+    for i in 0..results.len() {
+        let r = results[i]
+        if moves[i].operation == .Reveal {
+            if r.arrived(moves[i], st.session.screens) { confirmed.push(r.id) }
+            else { rejected = true }
+        }
+        if r.verified && on_screen(st.session.screens, r.frame) {
+            if learn(mut st, moves[i], r) { learned = true }
+        } else { st.failures += 1 }
+    }
+    if strict && rejected { fail problem("workspace switch rolled back because a window did not arrive") }
+    st.ledger.confirm(confirmed)?
+    for w in confirmed {
+        let _ = st.parks.remove(w)
+        if st.session.state.physical(w) is .Some(k) { st.session.state.clients[k].refused = 0 }
+    }
+    learned
+}
+
+priv fn conceal(mut st: Station) needs { Bridge, Files } fails { Problem } {
+    let work: Vec<Rect> = []
+    let bounds: Vec<Rect> = []
+    for screen in st.session.screens { work.push(screen.display.frame); bounds.push(screen.bounds) }
+    let moves: Vec<Motion> = []
+    let reserve: Vec<Parked> = []
+    let now = st.session.now
+    for c in st.session.state.clients {
+        if c.suspended || c.exempt || st.session.state.visible(c) || !safe_to_act(st.backend.scan, c.window) { continue }
+        let .Some((a, b)) = st.backend.scan.locate(c.window) else { continue }
+        let current = st.backend.scan.apps[a].windows[b].frame
+        if !on_screen(st.session.screens, current) { continue }
+        let tracked = st.ledger.original(c.window).is_some()
+        if !tracked { reserve.push(Parked { key: c.window, value: current }) }
+        let display = screen_at(st.session.screens, current.cx(), current.cy()) ?? st.session.monitor(c.desk)
+        let corner = parking_frame(work[display], work, bounds, current)
+        if on_screen(st.session.screens, corner) { fail problem("no safe parking position") }
+        moves.push(Motion { id: c.window, frame: corner, operation: .Park, resize: false })
+    }
+    if moves.is_empty() { return }
+    // The server's front-to-back ordering is reversed on departure so a
+    // covered stack never flashes its siblings through the departing tile.
+    if moves.len() > 1 {
+        let rank: Map<u32, u64> = Map.new()
+        for n in 0..st.backend.scan.order.len() { rank.insert(st.backend.scan.order[n], n) }
+        moves.sort_by { a, b => std.Ord.cmp(rank.get(b.id.window_id) ?? 0, rank.get(a.id.window_id) ?? 0) }
+    }
+    st.ledger.reserve(reserve)?
+    let results = st.backend.apply(moves)?
+    for r in results {
+        let .Some(i) = st.session.state.physical(r.id) else { continue }
+        if r.verified && !on_screen(st.session.screens, r.frame) {
+            if st.parks.contains(r.id) { st.session.state.clients[i].refused += 1 }
+            st.parks.insert(r.id, now)
+            st.session.state.clients[i].frame = r.frame
+        } else { st.failures += 1 }
+        let _ = st.accepted.remove(r.id)
+    }
+}
+
+pub fn Station.present(mut st: Station, strict: bool) needs { Bridge, Files } fails { Problem } {
+    if st.backend.scan.overview || st.backend.scan.sleeping { return }
+    let _ = st.recover(false)?
+    if reveal(mut st, strict)? {
+        st.session.arrange()
+        let _ = reveal(mut st, strict)?
+        st.session.touch()
+    }
+    conceal(mut st)?
+    st.session.record_targets()
+    st.produced += 1
+}

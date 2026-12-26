@@ -1,0 +1,154 @@
+namespace bloodcirculation
+
+pub fn simulated(dir: str, move scan: Survey, move config: Config) -> Station needs { Files, std.sys.Fs } fails { Problem } {
+    let s = new_session(move config, scan.screens, 1000)?
+    let st = Station { session: s, backend: Desktop { scan }, dir: dir.clone(), ledger: load_ledger(dir)? }
+    let _ = st.observe()?
+    st
+}
+
+test "the first switch records, repeat presentation is idempotent, pause restores" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-switch")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        assert st.backend.writes == 2
+        st.present(false)?
+        assert st.backend.writes == 2
+        let w = mock_window(11, 101)
+        let before = st.session.state.clients[0].frame
+        st.command("switch 3")?
+        assert load_ledger(dir)?.original(w) == .Some(before)
+        assert !on_screen(st.session.screens, st.backend.scan.apps[0].windows[0].frame)
+        st.present(false)?
+        assert st.backend.writes == 4
+        assert st.recover(true)? == 0 && load_ledger(dir)?.entries.is_empty()
+        assert st.backend.scan.apps[0].windows[0].frame == before
+    }
+}
+
+test "an incoming timeout re-parks partial arrivals before releasing the switch" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-rollback")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        let third = mock_window(13, 201)
+        scan.apps.push(Sample { id: third.app, bundle: "com.example.Messages", windows: [mock_read(13, 201)] })
+        let st = simulated(dir, move scan, Config {})?
+        st.present(false)?
+        st.command("move-app com.example.Messages 2")?
+        st.command("switch 2")?
+        assert st.session.state.active() == 2 && st.ledger.entries.len() == 2
+        let active = st.backend.scan.apps[2].windows[0].frame
+        st.backend.history.clear()
+        st.backend.blocked.push(mock_window(12, 102))
+        assert (try st.command("switch 1")).is_err()
+        assert st.session.state.active() == 2 && st.session.state.focused == 3
+        assert st.ledger.entries.len() == 2 && load_ledger(dir)?.entries.len() == 2
+        assert st.backend.scan.apps[2].windows[0].frame == active
+        assert st.backend.history.len() == 3 && st.backend.history[0].operation == .Reveal
+        for m in st.backend.history { assert m.id != third }
+        assert !on_screen(st.session.screens, st.backend.scan.apps[0].windows[0].frame)
+        st.backend.blocked.clear()
+        st.command("switch 1")?
+        assert st.session.state.active() == 1 && st.ledger.entries.len() == 1
+        assert st.ledger.original(third).is_some()
+        st.session.state.validate()?
+    }
+}
+
+test "a blocked recovery write never moves a window to a parking corner" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-ledger")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        st.ledger.path = "$dir/missing/file"
+        assert (try st.command("switch 4")).is_err()
+        assert st.session.state.active() == 1 && st.backend.writes == 2
+        for r in st.backend.history { assert r.operation != .Park }
+    }
+}
+
+test "timeout, window server presence and sleep never establish closure" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-timeout")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.command("switch 3")?
+        st.backend.scan.apps[0].status = "unavailable"
+        st.backend.scan.apps[1].windows.clear()
+        st.backend.scan.present = [102]
+        assert st.recover(true)? == 2
+        st.backend.scan.present.clear()
+        st.backend.scan.sleeping = true
+        assert st.recover(true)? == 2
+        st.backend.scan.sleeping = false
+        assert st.recover(true)? == 1
+        st.backend.scan.apps[0].status = "complete"
+        st.backend.blocked.push(mock_window(11, 101))
+        assert st.recover(true)? == 1
+        st.backend.blocked.clear()
+        assert st.recover(true)? == 0 && load_ledger(dir)?.entries.is_empty()
+    }
+}
+
+test "minima adapt once, accepted frames suppress repeated writes, hidden dialogs are rescued" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-minimum")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        let alert = mock_read(11, 111)
+        alert.frame = rect(4000, 4000, 200, 90)
+        alert.layer = 8
+        alert.modal = true
+        scan.apps[0].windows.push(alert)
+        let st = simulated(dir, move scan, Config {})?
+        st.backend.limits.insert(mock_window(11, 101), rect(0, 0, 900, 500))
+        st.present(false)?
+        assert st.session.state.clients.len() == 2
+        assert st.session.state.clients[0].minimum.width == 900
+        assert st.backend.scan.apps[1].windows[0].frame.x == 900
+        assert st.backend.scan.apps[0].windows[1].frame == rect(620, 429, 200, 90)
+        let writes = st.backend.writes
+        st.present(false)?
+        assert st.backend.writes == writes
+    }
+}
+
+test "repeated background restores are reparked then exempted, deliberate summons rehome" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-summon")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        st.command("switch 2")?
+        let original = rect(120, 60, 630, 570)
+        st.session.now += 1000
+        st.backend.scan.apps[0].windows[0].frame = original
+        let _ = st.observe()?
+        st.present(false)?
+        assert st.session.state.clients[0].desk == 2 && st.ledger.entries.len() == 1
+        st.command("switch 3")?
+        st.backend.scan.focused = .None
+        st.backend.scan.frontmost = .None
+        for n in 0..4 {
+            st.session.now += 1100
+            st.backend.scan.apps[0].windows[0].frame = original
+            let _ = st.observe()?
+            st.present(false)?
+            if n < 3 { assert st.session.state.clients[0].desk == 2 }
+        }
+        assert st.session.state.clients[0].desk == 3 && st.session.state.clients[0].exempt
+        st.command("switch 4")?
+        assert on_screen(st.session.screens, st.backend.scan.apps[0].windows[0].frame)
+        st.session.state.validate()?
+    }
+}
