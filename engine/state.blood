@@ -81,6 +81,9 @@ pub struct State {
     pub display: u64 = 0
     pub previous: u64 = 0
     pub mru: Vec<u64> = []
+    pub tile_mru: Vec<u64> = []
+    pub history_ready: bool = false
+    pub directed_empty: bool = false
     pub scratch: Vec<u64> = []
     pub per_display: bool = false
     pub revision: u64 = 0
@@ -131,22 +134,40 @@ pub fn State.tiles(s: State, id: u64) -> Vec<u64> {
     ids
 }
 
+// Walk floats in the same deterministic (process, launch, window)
+// order on every display, regardless of AX enumeration or arrival order.
+pub fn State.float_order(s: State, id: u64) -> Vec<u64> {
+    let indices: Vec<u64> = []
+    for i in 0..s.clients.len() {
+        let c = s.clients[i]
+        if (id == 0 || c.desk == id) && c.listed() && c.mode != .Tile ||
+            (c.mode == .Scratch && c.scratch_shown && (id == 0 || c.desk == id)) {
+            indices.push(i)
+        }
+    }
+    indices.sort_by { i, j =>
+        let a = s.clients[i].window
+        let b = s.clients[j].window
+        if a.app.pid != b.app.pid { std.Ord.cmp(a.app.pid, b.app.pid) }
+        else if a.app.launched_at != b.app.launched_at { std.Ord.cmp(a.app.launched_at, b.app.launched_at) }
+        else { std.Ord.cmp(a.window_id, b.window_id) }
+    }
+    let out: Vec<u64> = []
+    for i in indices { out.push(s.clients[i].slot) }
+    out
+}
+
 pub fn State.cycle_order(s: State, id: u64) -> Vec<u64> {
     let out = s.tiles(id)
-    for c in s.clients {
-        if c.desk == id && c.listed() && c.mode != .Tile { out.push(c.slot) }
-    }
+    for slot in s.float_order(id) { out.push(slot) }
     out
 }
 
 pub fn State.preferred(s: State, id: u64) -> u64 {
     if id == 0 || id >= s.desks.len() { return 0 }
-    let desk = s.desks[id].last
-    let tile = s.desks[id].last_tile
-    for candidate in [desk, tile] {
-        if s.index(candidate) is .Some(i) && s.clients[i].desk == id && s.clients[i].listed() {
-            return candidate
-        }
+    let candidate = s.desks[id].last
+    if s.index(candidate) is .Some(i) && s.clients[i].desk == id && s.clients[i].listed() {
+        return candidate
     }
     let order = s.cycle_order(id)
     order.get(0) ?? 0
@@ -158,15 +179,24 @@ pub fn State.visible(s: State, c: Client) -> bool {
     s.shown(c.desk) && (c.mode != .Scratch || c.scratch_shown)
 }
 
+pub fn State.remember_tile(mut s: State, slot: u64) {
+    if s.index(slot) is .Some(i) && s.clients[i].mode == .Tile {
+        s.tile_mru.retain { n => n != slot }
+        s.tile_mru.insert(0, slot) ?? ()
+    }
+}
+
 pub fn State.focus(mut s: State, slot: u64) {
+    s.directed_empty = false
     if slot == 0 { s.focused = 0; return }
     let .Some(i) = s.index(slot) else { return }
     let id = s.clients[i].desk
     if !s.visible(s.clients[i]) { return }
     if s.clients[i].mode != .Pin && s.clients[i].mode != .Scratch {
-        if id != s.active() && s.active() != 0 { s.previous = s.active() }
+        if id != s.active() && s.active() != 0 && s.history_ready { s.previous = s.active() }
+        s.history_ready = true
         for j in 0..s.lanes.len() { if s.lanes[j].active == id { s.display = j; break } }
-        s.desks[id].last = slot
+        if s.desks[id].fullscreen { s.desks[id].last = slot }
         if s.clients[i].mode == .Tile { s.desks[id].last_tile = slot }
     }
     s.focused = slot
@@ -226,6 +256,8 @@ pub fn State.validate(s: State) fails { Problem } {
     for slot in s.scratch { if !seen.contains(slot) || !ordered.insert(slot) { fail problem("invalid scratchpad order") } }
     let recent: Set<u64> = Set.new()
     for slot in s.mru { if !seen.contains(slot) || !recent.insert(slot) { fail problem("invalid focus history") } }
+    let ranked: Set<u64> = Set.new()
+    for slot in s.tile_mru { if !seen.contains(slot) || !ranked.insert(slot) { fail problem("invalid tile recency") } }
     if s.focused != 0 && !seen.contains(s.focused) { fail problem("invalid focused slot") }
     if tiles.len() != 0 || s.model.workspace.slots.len() != s.clients.len() { fail problem("orphan slot") }
 }

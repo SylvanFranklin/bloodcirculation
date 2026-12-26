@@ -219,3 +219,26 @@ test "a concurrent assignment edit rolls back the display, saved workspace and p
         assert load_workspace("$dir/workspace-state.json")?.lanes[0].active == 1
     }
 }
+
+test "a hidden float changes its recovery display without an intermediate reveal" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-float-park")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        st.command("float")?
+        let win = mock_window(11, 101)
+        let before = st.backend.scan.apps[0].windows[0].frame
+        let target = before.translated(st.session.area(1), st.session.area(7))
+        st.command("move 2")?
+        assert st.ledger.original(win) == .Some(before)
+        st.backend.history.clear()
+        st.command("move-app com.example.Editor 7")?
+        assert st.backend.history.is_empty()
+        assert st.ledger.original(win) == .Some(target)
+        assert load_ledger(dir)?.original(win) == .Some(target)
+        assert st.recover(true)? == 0
+        assert st.backend.scan.apps[0].windows[0].frame == target
+    }
+}

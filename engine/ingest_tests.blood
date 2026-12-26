@@ -203,3 +203,17 @@ test "a native tab may remain in AXWindows after being ordered out" {
     assert s.state.clients[0].slot == 1 && s.state.desks[1].tree.slots() == [1, 2]
     s.state.validate()?
 }
+
+test "a focus report that outlasts the activation hold wins on the following survey" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 100)?
+    let _ = s.ingest(scan)?
+    s.act("focus next")?
+    assert s.state.focused == 2
+    s.transient.external = .Some(mock_window(12, 102))
+    let _ = s.ingest(scan)?
+    assert s.state.focused == 2
+    s.now = 500
+    let _ = s.ingest(scan)?
+    assert s.state.focused == 1
+}

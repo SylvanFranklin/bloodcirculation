@@ -65,6 +65,7 @@ pub fn Station.focus(mut st: Station) needs { Bridge } fails { Problem } {
         request.raise = true
     }
     st.backend.focus(request)?
+    if request.id.is_some() { st.session.transient.external = request.id }
 }
 
 pub struct Checkpoint {

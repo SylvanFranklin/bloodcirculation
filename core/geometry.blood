@@ -55,6 +55,14 @@ pub fn Rect.centered(r: Rect, w: i64, h: i64) -> Rect {
     rect(r.x + std.num.max(0, (r.width - w) / 2), r.y + std.num.max(0, (r.height - h) / 2), w, h)
 }
 
+// A display move preserves a float's position relative to its display,
+// clamped only when the destination is smaller.
+pub fn Rect.translated(r: Rect, source: Rect, dest: Rect) -> Rect {
+    if dest.contains_center(r) { return r }
+    rect(dest.x + std.num.clamp(r.x - source.x, 0, std.num.max(0, dest.width - r.width)),
+         dest.y + std.num.clamp(r.y - source.y, 0, std.num.max(0, dest.height - r.height)), r.width, r.height)
+}
+
 pub fn Rect.lift(r: Rect, original: Rect) -> Rect {
     let w = std.num.min(1280, std.num.min(original.width, (r.width * 72 + 50) / 100))
     let h = std.num.min(860, std.num.min(original.height, (r.height * 78 + 50) / 100))

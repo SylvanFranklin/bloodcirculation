@@ -90,7 +90,7 @@ pub fn Agent.view(a: Agent) -> Presentation {
             if first_empty { empty = false }
             let slots = s.state.cycle_order(id)
             slots.retain { slot =>
-                if s.state.index(slot) is .Some(i) { s.state.clients[i].mode != .Pin } else { false }
+                if s.state.index(slot) is .Some(i) { s.state.clients[i].mode != .Pin && s.state.clients[i].mode != .Scratch } else { false }
             }
             for c in s.state.clients {
                 if s.monitor(c.desk) == d && visible && s.state.visible(c) &&

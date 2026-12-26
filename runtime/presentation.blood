@@ -105,11 +105,28 @@ priv fn conceal(mut st: Station) needs { Bridge, Files } fails { Problem } {
         let current = st.backend.scan.apps[a].windows[b].frame
         if !on_screen(st.session.screens, current) { continue }
         let tracked = st.ledger.original(c.window).is_some()
-        if !tracked { reserve.push(Parked { key: c.window, value: current }) }
+        if !tracked {
+            let saved = if c.mode == .Float && c.floating.valid() { c.floating } else { current }
+            reserve.push(Parked { key: c.window, value: saved })
+        }
         let display = screen_at(st.session.screens, current.cx(), current.cy()) ?? st.session.monitor(c.desk)
         let corner = parking_frame(work[display], work, bounds, current)
         if on_screen(st.session.screens, corner) { fail problem("no safe parking position") }
         moves.push(Motion { id: c.window, frame: corner, operation: .Park, resize: false })
+    }
+    // A parked float can be sent directly between two hidden displays.
+    // Recovery must follow it without ever revealing it in between.
+    if !st.ledger.entries.is_empty() {
+        let corrected = st.ledger.entries.clone()
+        for p in mut corrected {
+            if st.session.state.physical(p.key) is .Some(i) {
+                let c = st.session.state.clients[i]
+                if c.mode == .Float && c.floating.valid() && !st.session.state.visible(c) {
+                    p.value = c.floating
+                }
+            }
+        }
+        st.ledger.replace(move corrected)?
     }
     if moves.is_empty() { return }
     // The server's front-to-back ordering is reversed on departure so a

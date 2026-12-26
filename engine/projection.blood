@@ -46,7 +46,8 @@ pub fn Session.arrange(mut s: Session) {
         let area = s.area(s.state.clients[i].desk)
         let f = s.state.clients[i].floating
         let window = if f.valid() { f } else { s.state.clients[i].frame }
-        let goal = if area.contains_center(window) { window } else { window.fit(area, s.state.clients[i].resizable) }
+        let on_display = s.state.clients[i].mode == .Pin && screen_at(s.screens, window.cx(), window.cy()).is_some()
+        let goal = if area.contains_center(window) || on_display { window } else { window.fit(area, s.state.clients[i].resizable) }
         s.state.clients[i].target = goal
     }
 }
@@ -81,6 +82,7 @@ pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
 
 pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
     if s.state.index(slot) is .Some(i) { s.state.clients[i].local_slot = 0 }
+    s.state.tile_mru.retain { old => old != slot }
     let canvas = s.canvas(id)
     let dwindle = s.dwindle()
     let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
@@ -104,7 +106,10 @@ pub fn Session.remove_client(mut s: Session, slot: u64) {
 }
 
 pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
+    let reported = s.transient.external == s.state.window(slot)
+    if slot != 0 && (!reported || s.state.focused != 0) { s.state.remember_tile(slot) }
     s.state.focus(slot)
+    if slot == 0 && !s.state.history_ready { s.state.display = 0 }
     s.raise_slot = s.state.focused
     s.warp = explicit
     s.transient.focus_until = s.now + 350
@@ -116,6 +121,10 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
     let current = s.state.active()
     let old = s.state.lanes[d].active
     let chosen = target
+    if current != 0 && current != id && s.state.index(s.state.focused) is .Some(i) &&
+        s.state.clients[i].desk == current && s.state.clients[i].listed() {
+        s.state.desks[current].last = s.state.focused
+    }
     if target != 0 {
         let .Some(i) = s.state.index(target) else { fail problem("unknown window or slot") }
         if s.state.clients[i].desk != id || !s.state.clients[i].listed() { fail problem("target is not on that workspace") }
@@ -130,10 +139,22 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
         let tiles = s.state.tiles(id)
         if !tiles.is_empty() { chosen = next_member(tiles, s.state.focused, false, true) }
     }
-    if current != 0 && current != id { s.state.previous = current }
+    if current != 0 && current != id && (s.state.history_ready || old == current) {
+        s.state.previous = current
+    }
+    s.state.history_ready = true
     s.state.display = d
     s.state.desks[id].last_shown = s.state.revision + 1
+    // An application can keep keyboard focus while parked. Returning to
+    // its workspace should reveal that window in front of the old favorite.
+    if chosen == 0 && old != id && s.transient.external is .Some(reported) &&
+       s.state.physical(reported) is .Some(i) && s.state.clients[i].desk == id &&
+       s.state.clients[i].listed() { chosen = s.state.clients[i].slot }
     if chosen == 0 { chosen = s.state.preferred(id) }
+    if chosen == 0 && s.state.index(s.state.focused) is .Some(i) &&
+        s.state.clients[i].mode == .Pin && s.monitor(s.state.clients[i].desk) == d {
+        chosen = s.state.focused
+    }
     if current == id && !cycle && target == 0 {
         if s.state.index(s.state.focused) is .Some(i) && s.state.visible(s.state.clients[i]) &&
             s.state.clients[i].desk == id { chosen = s.state.focused }
@@ -175,22 +196,28 @@ pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fail
     }
     if mode == .Scratch {
         s.state.scratch.retain { x => x != slot }
-        s.state.clients[i].mode = if s.state.clients[i].rule.floating { .Float } else { .Tile }
+        s.state.clients[i].mode = if s.state.clients[i].rule.floating ||
+            (source != dest && s.state.clients[i].scratch_shown) { .Float } else { .Tile }
         s.state.clients[i].scratch_shown = false
     }
     if s.state.desks[source].last == slot { s.state.desks[source].last = 0 }
     if manual && s.now <= s.state.clients[i].opened + 120000 { s.state.clients[i].moved = true }
     s.state.clients[i].desk = dest
-    if s.state.clients[i].mode == .Tile { s.tile(dest, slot) }
-    else if s.monitor(source) != s.monitor(dest) {
+    if s.state.clients[i].mode == .Tile {
+        let last = s.state.desks[dest].last_tile
+        if mode == .Tile {
+            s.state.desks[dest].last_tile = if s.dwindle() { s.state.desks[dest].last } else { 0 }
+        }
+        s.tile(dest, slot)
+        s.state.desks[dest].last_tile = last
+    }
+    else if s.monitor(source) != s.monitor(dest) && (mode != .Pin || s.state.shown(dest)) {
         let area = s.area(dest)
         let old = s.state.clients[i].floating
         let size = if old.valid() { old } else { s.state.clients[i].frame }
-        s.state.clients[i].floating = area.centered(size.width, size.height)
+        s.state.clients[i].floating = size.translated(s.area(source), area)
     }
-    s.state.desks[dest].last = slot
-    if s.state.clients[i].mode == .Tile { s.state.desks[dest].last_tile = slot }
-    if s.state.focused == slot && !s.state.shown(dest) {
+    if s.state.focused == slot && !s.state.shown(dest) && s.state.clients[i].mode != .Pin {
         let fallback = s.state.preferred(source)
         s.choose(fallback, false)
     }
