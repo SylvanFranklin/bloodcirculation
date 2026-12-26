@@ -102,12 +102,16 @@ uint64_t bc_mtime(const uint8_t *name, size_t n) {
         (uint64_t)st.st_ino ^ ((uint64_t)st.st_size << 32);
 }
 
-int32_t bc_private(const uint8_t *name, size_t n) {
+int32_t bc_private(const uint8_t *name, size_t n, int32_t created) {
     char path[PATH_MAX];
     if (!path_from(name, n, path)) return EINVAL;
     struct stat st;
     if (lstat(path, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return EPERM;
     if ((st.st_mode & 0777) == 0700) return 0;
+    // A support override can name an existing unrelated directory. Never
+    // change the permissions of a parent or an arbitrary existing folder.
+    const char *base = strrchr(path, '/');
+    if (!created && strcmp(base ? base + 1 : path, "bloodcirculation")) return EPERM;
     if (st.st_mode & 0022) return EPERM;
     return chmod(path, 0700) ? errno : 0;
 }

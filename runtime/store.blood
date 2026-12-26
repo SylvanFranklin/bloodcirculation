@@ -1,0 +1,55 @@
+namespace bloodcirculation
+
+// Workspace state and relaunch hints are independently replaceable. Neither
+// file is needed to read or restore the crash-recovery ledger.
+pub fn load_workspace(path: str) -> State needs { std.sys.Fs } fails { Problem } {
+    let text = read_text(path)?
+    let state: State = std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid workspace file") }
+    state.validate()?
+    state
+}
+
+pub fn load_memory(path: str) -> Memory needs { std.sys.Fs } fails { Problem } {
+    let text = read_text(path)?
+    let m: Memory = std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid placement memory") }
+    if !m.valid() { fail problem("out-of-range placement memory") }
+    m
+}
+
+pub fn Session.resume_workspace(mut s: Session, dir: str, ignore: bool) needs { std.sys.Fs } fails { Problem } {
+    if !ignore && (try load_workspace("$dir/workspace-state.json")) is .Ok(state) {
+        s.state = state.clone()
+        for c in mut s.state.clients {
+            // Parking exemptions and retries expire with the agent.
+            c.refused = 0
+            c.honored = 0
+            c.exempt = false
+            if c.opened > s.now { c.opened = 0 }
+        }
+        let screens = s.screens.clone()
+        s.set_screens(screens)?
+        if !s.config.lab("scratchpad") { s.release_scratchpad()? }
+        for i in 1..=LAST_DESK {
+            if s.state.desks[i].fullscreen && s.state.tiles(i).is_empty() { s.state.desks[i].fullscreen = false }
+        }
+        s.arrange()
+        s.record_targets()
+    }
+    if !ignore && (try load_memory("$dir/window-memory.json")) is .Ok(memory) { s.memory = memory.clone() }
+}
+
+pub fn Session.persist(mut s: Session, dir: str) needs { Files } fails { Problem } {
+    if !s.dirty { return }
+    s.state.validate()?
+    save_state("$dir/workspace-state.json", std.json.encode(s.state))?
+    s.dirty = false
+}
+
+pub fn Session.remember(mut s: Session, dir: str, scan: Survey, stamp: u64) needs { Files } fails { Problem } {
+    let prior = s.memory.clone()
+    if !s.snapshot_memory(scan, stamp) { return }
+    if !s.memory.valid() { s.memory = move prior; fail problem("placement memory out of bounds") }
+    save_state("$dir/window-memory.json", std.json.encode(s.memory)) catch {
+        Problem { message, .. } => { s.memory = move prior; fail problem(message) }
+    }
+}

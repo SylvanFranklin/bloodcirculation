@@ -1,0 +1,69 @@
+namespace bloodcirculation
+
+test "array salvage keeps first, quarantines bad pairs, refuses a broken envelope" {
+    provide { std.sys.Host, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-recover")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        secure_support(dir)?
+        let path = "$dir/parked-windows.json"
+        let good = Parked { key: mock_window(11, 101), value: rect(30, 40, 600, 400) }
+        let p = std.json.encode(good)
+        save_state(path, "[$p, 42, $p, [null,{}]]")?
+        save_state("$dir/parked-windows.corrupt.json", "earlier")?
+        let ledger = load_ledger(dir)?
+        assert ledger.entries == [good] && ledger.salvaged == 3
+        assert read_text("$dir/parked-windows.corrupt.json")? == "earlier"
+        let body = read_text("$dir/parked-windows.corrupt.2.json")?
+        assert field_json(body, "entries") == "[42,$p,[null,{}]]"
+        assert read_text(path)? == "[$p]"
+        for bad in ["\nnull\n", "{bad", "[[]", ""] {
+            save_state(path, bad)?
+            assert (try load_ledger(dir)).is_err() && read_text(path)? == bad
+        }
+    }
+}
+
+test "parking reserves once and rolls back failed writes and confirmations" {
+    provide { std.sys.Host, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-reserve")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let l = load_ledger(dir)?
+        let p = Parked { key: mock_window(11, 101), value: rect(80, 42, 900, 660) }
+        l.reserve([p])?
+        l.reserve([Parked { key: p.key, value: rect(1439, 923, 900, 660) }])?
+        assert l.original(p.key) == .Some(p.value)
+        l.path = "$dir/missing/parked-windows.json"
+        assert (try l.confirm([p.key])).is_err() && l.entries == [p]
+        assert (try l.reserve([Parked { key: mock_window(11, 999), value: p.value }])).is_err()
+        assert l.entries == [p] && load_ledger(dir)?.entries == [p]
+        l.path = "$dir/parked-windows.json"
+        l.confirm([p.key])?
+        assert load_ledger(dir)?.entries.is_empty()
+    }
+}
+
+test "state validates before restore and is independent of placement memory" {
+    provide { std.sys.Host, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-state")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        let s = new_session(Config {}, scan.screens, 0)?
+        let _ = s.ingest(scan)?
+        s.act("fullscreen")?
+        s.act("switch 4")?
+        s.persist(dir)?
+        s.remember(dir, scan, 12000)?
+        let next = new_session(Config {}, scan.screens, 1000)?
+        next.resume_workspace(dir, false)?
+        assert next.state.desks[1].fullscreen && next.state.active() == 4
+        assert next.memory.apps.len() == 2
+        s.state.desks[1].tree.nodes[0].first = 999999
+        save_state("$dir/workspace-state.json", std.json.encode(s.state))?
+        let fallback = new_session(Config {}, scan.screens, 2000)?
+        fallback.resume_workspace(dir, false)?
+        assert fallback.state.clients.is_empty() && fallback.memory.apps.len() == 2
+    }
+}

@@ -3,7 +3,7 @@ namespace bloodcirculation
 pub extern service Files {
     fn atomic(path: [u8], data: [u8], old: [u8], mode: i32) -> i32 = "bc_atomic"
     fn mtime(path: [u8]) -> u64 = "bc_mtime"
-    fn secure(path: [u8]) -> i32 = "bc_private"
+    fn secure(path: [u8], created: i32) -> i32 = "bc_private"
     fn unlink(path: [u8]) -> i32 = "bc_unlink"
     fn append(path: [u8], data: [u8], limit: u64) -> i32 = "bc_append"
     fn millis(wall: i32) -> u64 = "bc_millis"
@@ -25,8 +25,9 @@ pub fn ensure_directory(path: str) needs { std.sys.Fs } fails { Problem } {
 }
 
 pub fn secure_support(dir: str) needs { std.sys.Fs, Files } fails { Problem } {
-    ensure_directory(dir)?
-    if Files.secure(dir) != 0 { fail problem("application support must be a private directory") }
+    let exists = file_exists(dir)?
+    if !exists { ensure_directory(dir)? }
+    if Files.secure(dir, if exists { 0 } else { 1 }) != 0 { fail problem("application support must be a private directory") }
 }
 
 pub fn atomic(path: str, data: str, old: str, mode: i32) needs { Files } fails { Problem } {

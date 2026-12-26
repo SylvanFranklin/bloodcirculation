@@ -1,0 +1,119 @@
+namespace bloodcirculation
+
+@derive(Copy, Eq)
+pub struct Parked {
+    pub key: Window
+    pub value: Rect
+}
+
+impl std.Json for Parked {
+    fn absent() -> Parked fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "pair", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Parked fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Parked fails { std.json.Bad } {
+        if depth >= std.json.MAX_DEPTH {
+            fail std.json.Bad { at, expected: "shallower pair", found: .OpenList }
+        }
+        punctuation(bytes, mut at, .OpenList, "[")?
+        let key: Window = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .Comma, ",")?
+        let value: Rect = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .CloseList, "]")?
+        Parked { key, value }
+    }
+
+    fn to_json(p: Parked, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(p.key, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(p.value, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+}
+
+pub struct Ledger {
+    pub path: str
+    pub entries: Vec<Parked> = []
+    pub salvaged: u64 = 0
+}
+
+pub fn Ledger.original(l: Ledger, w: Window) -> Option<Rect> {
+    for p in l.entries { if p.key == w { return .Some(p.value) } }
+    .None
+}
+
+// Keep the previous recovery set in memory until fsync + atomic replacement
+// succeeds. The caller can then move exactly the windows covered by it.
+pub fn Ledger.replace(mut l: Ledger, move next: Vec<Parked>) needs { Files } fails { Problem } {
+    if l.entries == next { return }
+    save_state(l.path, std.json.encode(next))?
+    l.entries = move next
+}
+
+pub fn Ledger.reserve(mut l: Ledger, additions: [Parked]) needs { Files } fails { Problem } {
+    if additions.len == 0 { return }
+    let next = l.entries.clone()
+    for p in additions {
+        if !p.value.valid() || p.key.app.pid <= 0 || p.key.window_id == 0 { fail problem("invalid recovery record") }
+        if next.find_index({ entry => entry.key == p.key }).is_none() { next.push(p) }
+    }
+    l.replace(move next)?
+}
+
+pub fn Ledger.confirm(mut l: Ledger, restored: [Window]) needs { Files } fails { Problem } {
+    if restored.len == 0 { return }
+    let next = l.entries.clone()
+    let confirmed: Set<Window> = Set.new()
+    for w in restored { let _ = confirmed.insert(w) }
+    next.retain { p => !confirmed.contains(p.key) }
+    l.replace(move next)?
+}
+
+priv fn quarantine(dir: str, bad: [str]) needs { Files, std.sys.Fs } fails { Problem } {
+    let rejected = "{\"source\":\"parked-windows.json\",\"error\":\"invalid or duplicate parking records\",\"entries\":["
+    for i in 0..bad.len {
+        if i != 0 { rejected.push(",") }
+        rejected.push(bad[i])
+    }
+    rejected.push("]}")
+    for n in 1..=100 {
+        let suffix = if n == 1 { "" } else { ".$n" }
+        let path = "$dir/parked-windows.corrupt$suffix.json"
+        if file_exists(path)? { continue }
+        atomic(path, rejected, "", 2)?
+        return
+    }
+    fail problem("no free name for the parked-window quarantine")
+}
+
+pub fn load_ledger(dir: str) -> Ledger needs { Files, std.sys.Fs } fails { Problem } {
+    let path = "$dir/parked-windows.json"
+    let l = Ledger { path: path.clone() }
+    if !file_exists(path)? { return l }
+    let text = read_text(path)?
+    let .Ok(doc) = try std.json.Doc.parse(text) else { fail problem("cannot parse $path, left untouched") }
+    let array = doc.root()
+    if !array.is_array() { fail problem("expected an array in $path, left untouched") }
+    let seen: Set<Window> = Set.new()
+    let rejected: Vec<str> = []
+    let it = array.elems()
+    for i in 0..array.len() {
+        let .Some(entry) = it.next(array) else { fail problem("truncated parking records at $i") }
+        let raw = entry.encode()
+        let record: Option<Parked> = try std.json.decode(raw)
+        if record is .Some(p) && p.value.valid() && p.key.app.pid > 0 && p.key.window_id > 0 && seen.insert(p.key) {
+            l.entries.push(p)
+        } else { rejected.push(raw) }
+    }
+    if !rejected.is_empty() {
+        quarantine(dir, rejected)?
+        save_state(path, std.json.encode(l.entries))?
+        l.salvaged = rejected.len()
+    }
+    l
+}
