@@ -105,3 +105,25 @@ test "directional focus uses local recency but never skips a nearer edge" {
     assert next_member([1, 2, 3], 1, true, true) == 3
     assert next_member([1, 2, 3], 1, true, false) == 0
 }
+
+// Floating origins can overlap every tile. In this case use the closest
+// center in the requested direction, favoring the same horizontal or
+// vertical band. A key at the outside edge still returns to a tiled window.
+pub fn rescue_neighbor(tiles: [SlotFrame], from: Rect, dir: str) -> u64 {
+    let best: u64 = 0
+    let band = std.i64.MAX
+    let travel = std.i64.MAX
+    let offset = std.i64.MAX
+    for item in tiles {
+        let r = reach(from, item.value, dir)
+        if r.travel <= 0 { continue }
+        let gap = std.num.max(0, -r.overlap)
+        if gap < band || (gap == band && (r.travel < travel || r.travel == travel && r.offset < offset)) {
+            best = item.key
+            band = gap
+            travel = r.travel
+            offset = r.offset
+        }
+    }
+    if best != 0 { best } else { closest(tiles, from) }
+}

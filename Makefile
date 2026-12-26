@@ -35,6 +35,7 @@ check:
 	$(BLOOD) lint
 
 smoke: app
+	python3 tools/actions.py
 	python3 tools/agent_test.py
 	python3 tools/agent_test.py --appkit --bundle
 	python3 tools/scenes.py

@@ -10,12 +10,14 @@ pub fn Session.direction(s: Session, id: u64, slot: u64, dir: str, recent: bool)
     let d = s.monitor(id)
     let origin = s.area(id)
     let local = s.projection(id)
+    let tiled = false
     if s.state.index(slot) is .Some(i) {
+        tiled = s.state.clients[i].mode == .Tile
         origin = s.state.clients[i].target
         if !origin.valid() { origin = s.state.clients[i].frame }
     }
     let adjacent: u64 = 0
-    if s.state.desks[id].fullscreen {
+    if tiled && s.state.desks[id].fullscreen {
         let tiles = s.state.tiles(id)
         if tiles.contains(slot) { adjacent = next_member(tiles, slot, leading_direction(dir), false) }
     } else {
@@ -29,7 +31,20 @@ pub fn Session.direction(s: Session, id: u64, slot: u64, dir: str, recent: bool)
         }
     }
     let dest = neighbor(choices, s.screens[d].display.frame, dir, [])
-    if dest == 0 { return FocusTarget {} }
+    if dest == 0 {
+        if !tiled {
+            // Re-enter the tile set from a popup, float or empty workspace.
+            // A real neighboring display takes precedence over this fallback.
+            let all: Vec<SlotFrame> = []
+            for lane in s.state.lanes {
+                if lane.active == 0 { continue }
+                for item in s.projection(lane.active) { all.push(item) }
+            }
+            let found = rescue_neighbor(all, origin, dir)
+            if s.state.index(found) is .Some(k) { return FocusTarget { desk: s.state.clients[k].desk, slot: found } }
+        }
+        return FocusTarget {}
+    }
     let other = s.projection(dest)
     let target = neighbor(other, origin, dir, [])
     if target == 0 { target = closest(other, origin) }
@@ -38,12 +53,14 @@ pub fn Session.direction(s: Session, id: u64, slot: u64, dir: str, recent: bool)
 }
 
 priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
+    if s.screens.len() < 2 { fail problem("only one display is connected") }
     let source = s.state.display
     let id = s.state.active()
     s.require_desk(id)?
     let dest = s.next_display(source, arg)?
     if source == dest { return }
     let focus = s.state.focused
+    let previous = s.state.previous
     let replacement = s.replacement(source, id, s.state.lanes[source].previous)
     let full = s.state.desks[id].fullscreen
     if s.state.per_display && canonical(id) <= 10 {
@@ -63,6 +80,8 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         s.show(id, 0, false, true)?
     }
     if focus != 0 { s.choose(focus, true) }
+    // The same workspace kept focus, even when the destination was occupied.
+    s.state.previous = previous
 }
 
 priv fn target_slot(s: Session, a: Action) -> u64 fails { Problem } {
@@ -138,6 +157,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
             let dest = destination(s, a, s.state.clients[i].desk, true)
             if dest != 0 {
+                if a.follow { s.state.focused = 0 }
                 s.relocate(slot, dest, true)?
                 if a.follow { s.show(dest, slot, false, true)? }
                 else if s.state.shown(dest) { s.choose(slot, true) }

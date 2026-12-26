@@ -84,8 +84,7 @@ pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
     let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
     if s.state.desks[id].tree.empty() { s.state.desks[id].fullscreen = false }
     if s.state.desks[id].last_tile == slot {
-        let alternate = s.state.tiles(id).get(0) ?? 0
-        s.state.desks[id].last_tile = alternate
+        s.state.desks[id].last_tile = 0
     }
 }
 

@@ -79,7 +79,7 @@ pub fn Station.debug(st: Station) -> DebugState {
         }
     }
     for c in s.state.clients {
-        if c.mode == .Float || c.mode == .Pin {
+        if c.mode == .Float || c.mode == .Pin || c.mode == .Scratch && c.scratch_shown {
             state.floating.push(FloatSummary { window: c.window, workspace: address(c.desk),
                                                parked_original_frame: st.ledger.original(c.window) })
         }
