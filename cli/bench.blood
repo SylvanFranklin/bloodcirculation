@@ -5,6 +5,7 @@ namespace bloodcirculation
 // simulated server on every pass, including the passes without any writes.
 @derive(std.Json)
 pub struct CycleTiming {
+    pub reuse: bool
     pub windows: u64
     pub snapshots: u64
     pub presentations: u64
@@ -29,7 +30,7 @@ priv fn fixture_256() -> Survey {
     Survey { apps: [sample], screens: [Screen { display: a, bounds: left }, Screen { display: b, bounds: right }] }
 }
 
-priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>) needs { Bridge, Files } fails { Problem } {
+priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>, reuse: bool) needs { Bridge, Files } fails { Problem } {
     let scan = input.clone()
     for app in mut scan.apps {
         for w in mut app.windows {
@@ -41,7 +42,7 @@ priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>)
     st.backend.refresh(false)?
     st.session.now += 1
     let writes = st.backend.writes
-    let _ = st.advance(true, false)?
+    let _ = st.advance(reuse, false)?
     if writes != st.backend.writes {
         for app in st.backend.scan.apps { for w in app.windows { server.insert(w.id, w.frame) } }
     }
@@ -49,18 +50,19 @@ priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>)
 }
 
 pub fn bench(args: Vec<str>) -> str needs { Bridge, Files } fails { Problem } {
-    if args.len() != 1 { fail usage(help_text("bench")?) }
+    let reuse = args.len() == 1
+    if !reuse && (args.len() != 2 || args[1] != "--reconcile") { fail usage(help_text("bench")?) }
     let input = fixture_256()
     let server: Map<Window, Rect> = Map.new()
     for app in input.apps { for w in app.windows { server.insert(w.id, w.frame) } }
     let session = new_session(Config {}, input.screens, 1000)?
     let st = Station { session, backend: Desktop {}, dir: "", ledger: Ledger { path: "" } }
-    for _ in 0..10 { iteration(mut st, input, mut server)? }
+    for _ in 0..10 { iteration(mut st, input, mut server, reuse)? }
     let warmup_writes = st.backend.writes
     let times: Vec<u64> = []
     for _ in 0..9 {
         let start = Files.nanos()
-        for _ in 0..100 { iteration(mut st, input, mut server)? }
+        for _ in 0..100 { iteration(mut st, input, mut server, reuse)? }
         times.push((Files.nanos() - start) / 100)
     }
     st.session.state.validate()?
@@ -70,7 +72,7 @@ pub fn bench(args: Vec<str>) -> str needs { Bridge, Files } fails { Problem } {
     }
     times.sort()
     std.json.encode_pretty(CycleTiming {
-        windows: st.session.state.clients.len(), snapshots: st.backend.surveys, presentations: st.produced,
+        reuse, windows: st.session.state.clients.len(), snapshots: st.backend.surveys, presentations: st.produced,
         warmup_writes, measured_writes: st.backend.writes - warmup_writes,
         median_ns: times[4], batch_means_ns: times
     })
