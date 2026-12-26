@@ -29,6 +29,13 @@ typedef struct {
 static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t available = PTHREAD_COND_INITIALIZER;
 static Work jobs[CAPACITY];
+// Only the worker touches this second FIFO. Keep the original request
+// deadline, including time already spent behind another command. Waiting
+// inputs must not prevent the survey that makes them safe to execute.
+static Work held[CAPACITY];
+static int held_head, held_count;
+static uint64_t active_deadline;
+static bool from_hold;
 static int head, count, invalidated, origin, replying = -1;
 static atomic_int clients, stopping;
 static volatile sig_atomic_t interrupted;
@@ -106,7 +113,53 @@ void bc_answer(const uint8_t *data, size_t n) {
     replying = -1;
 }
 
+int32_t bc_hold(const uint8_t *line, size_t n) {
+    if (held_count == CAPACITY || !n || n > REQUEST ||
+        (origin != BC_CLIENT && origin != BC_COMMAND)) return -1;
+    char *text = strndup((const char *)line,n);
+    if (!text) return -1;
+    // An overview may open again between a completed scan and dispatch.
+    if (from_hold) held_head = (held_head + CAPACITY - 1) % CAPACITY;
+    int i = from_hold ? held_head : (held_head + held_count) % CAPACITY;
+    held[i] = (Work){ text, origin, replying, active_deadline };
+    ++held_count;
+    replying = -1;
+    return 0;
+}
+
+void bc_cancel_held(void) {
+    while (held_count) {
+        Work job = held[held_head];
+        held_head = (held_head + 1) % CAPACITY;
+        --held_count;
+        if (job.fd >= 0) deny(job.fd, "agent paused or stopping");
+        free(job.text);
+    }
+}
+
+int64_t bc_next_held(int32_t ready) {
+    while (held_count && !interrupted) {
+        Work job = held[held_head];
+        bool expired = now_ns() >= job.deadline;
+        if (!expired && !ready) break;
+        held_head = (held_head + 1) % CAPACITY;
+        --held_count;
+        if (expired) {
+            if (job.fd >= 0) deny(job.fd, "desktop transition timed out");
+            free(job.text);
+            continue;
+        }
+        origin = job.type;
+        replying = job.fd;
+        active_deadline = job.deadline;
+        from_hold = true;
+        return bc_result(job.text);
+    }
+    return -1;
+}
+
 int64_t bc_receive(int32_t timeout) {
+    from_hold = false;
     if (replying >= 0) { deny(replying, "command failed"); replying = -1; }
     origin = 0;
     pthread_mutex_lock(&mutex);
@@ -125,6 +178,7 @@ int64_t bc_receive(int32_t timeout) {
         head = (head + 1) % CAPACITY;
         --count;
         pthread_mutex_unlock(&mutex);
+        active_deadline = job.deadline;
         if (job.fd >= 0 && now_ns() > job.deadline) {
             deny(job.fd, "agent is busy");
             free(job.text);
@@ -140,6 +194,7 @@ int64_t bc_receive(int32_t timeout) {
 }
 
 void bc_clear(void) {
+    bc_cancel_held();
     Work pending[CAPACITY];
     pthread_mutex_lock(&mutex);
     int n = count;

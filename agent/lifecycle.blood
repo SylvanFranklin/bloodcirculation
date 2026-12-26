@@ -59,6 +59,7 @@ pub struct Agent {
     pub config_time: u64 = 0
     pub next_survey: u64 = 0
     pub slide_until: u64 = 0
+    pub settling: bool = false
     pub next_check: u64 = 0
     pub next_restore: u64 = 0
     pub remember_at: u64 = 0
@@ -91,7 +92,7 @@ pub fn connected_screens() -> Vec<Screen> needs { Bridge } fails { Problem } {
 pub fn Agent.status(a: Agent) -> Status {
     let mode = if !a.stopping.is_empty() { if a.stopping == "restart" { "restarting" } else { "quitting" } }
                else if a.restoring { "restoring" } else if a.automatic { "automatic" } else { "paused" }
-    Status { active_workspaces: a.st.session.state.active_list(), busy: a.restoring,
+    Status { active_workspaces: a.st.session.state.active_list(), busy: a.restoring || a.holds_input(),
              last_error: a.last_error.clone(), mode }
 }
 
@@ -148,6 +149,8 @@ pub fn Agent.disable(mut a: Agent) needs { Bridge, Files } {
     a.mode_changed = true
     a.hotkeys = a.st.backend.live && (try native("disable", "")).is_err()
     if a.hotkeys { a.warn("Could not release global shortcuts. Retrying.") }
+    Bridge.cancel_held()
+    a.settling = false
     a.slide_until = 0
     a.st.session.transient.pending_tab = .None
     a.st.stable = .None

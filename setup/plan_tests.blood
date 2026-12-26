@@ -61,7 +61,7 @@ test "setup preview is read-only, arrangement moves once and undo restores origi
         assert file_exists("$dir/paused-after-skip")?
         a.check_setup()?
         assert a.manually_paused
-        let _ = a.control("resume")?
+        let _ = a.control(parse_action("resume", false)?)?
         assert a.automatic && !file_exists("$dir/paused-after-skip")?
     }
 }

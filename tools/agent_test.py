@@ -27,7 +27,8 @@ def wait_until(check, seconds=6):
 
 
 def integration(directory, mode):
-    env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(directory))
+    env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(directory),
+               BLOODCIRCULATION_MANAGED_DISPLAY="both")
     env.pop("BLOODCIRCULATION_CONFIG", None)
     sock = directory / "control.sock"
     ledger = directory / "parked-windows.json"
@@ -144,6 +145,78 @@ def integration(directory, mode):
             proc.wait(timeout=10)
 
 
+def transitions(directory, mode):
+    """A synthetic overview blocks focused actions but keeps the socket responsive."""
+    env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(directory),
+               BLOODCIRCULATION_MANAGED_DISPLAY="both")
+    env.pop("BLOODCIRCULATION_CONFIG", None)
+    sock = directory / "control.sock"
+    desktop = directory / "desktop.json"
+    (directory / "config.toml").write_text("version=1\n")
+
+    def overview(value):
+        scan = json.loads(FIXTURE.read_text())
+        scan["overview"] = value
+        tmp = desktop.with_suffix(".tmp")
+        tmp.write_text(json.dumps(scan))
+        tmp.replace(desktop)
+
+    def submit(command):
+        return subprocess.Popen([BIN, "ctl", *command.split()], env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def receive(client, error=None):
+        output, diagnostic = client.communicate(timeout=8)
+        if error:
+            assert client.returncode and error in diagnostic, (output, diagnostic)
+        else:
+            assert client.returncode == 0, diagnostic
+        return output
+
+    def status():
+        return json.loads(receive(submit("status")))
+
+    def queue(command):
+        client = submit(command)
+        time.sleep(.09)
+        assert client.poll() is None and status()["busy"], command
+        return client
+
+    overview(True)
+    exe = BIN.with_name("bloodcirculation-agent") if BIN.parent.name == "MacOS" else BIN
+    proc = subprocess.Popen([exe, mode, desktop], env=env)
+    try:
+        wait_until(sock.is_socket)
+        wait_until(lambda: status()["busy"])
+        one, two = queue("focus next"), queue("float")
+        overview(False)
+        receive(one)
+        receive(two)
+        debug = json.loads(receive(submit("debug")))
+        assert debug["focused"]["window_id"] != 101, debug
+        assert debug["floating"][0]["window"] == debug["focused"], debug
+        overview(True)
+        wait_until(lambda: status()["busy"])
+        if mode == "simulate":
+            receive(queue("resize shrink"), error="desktop transition timed out")
+        waiting = queue("move 3")
+        receive(submit("pause"))
+        receive(waiting, error="paused or stopping")
+        wait_until(lambda: status()["mode"] == "paused")
+        receive(submit("resume"))
+        wait_until(lambda: status()["busy"])
+        waiting = queue("fullscreen")
+        receive(submit("quit"))
+        receive(waiting, error="paused or stopping")
+        assert proc.wait(timeout=8) == 0
+        assert not sock.exists()
+        print("PASS queued focus actions, resume order, deadlines and cancellation")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=10)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--appkit", action="store_true", help="Run the worker on its production pthread under AppKit")
@@ -153,3 +226,5 @@ if __name__ == "__main__":
         BIN = ROOT / "build/bloodcirculation.app/Contents/MacOS/bloodcirculation"
     with tempfile.TemporaryDirectory(prefix="bc-test-", dir="/tmp") as tmp:
         integration(Path(tmp), "--test-host" if args.appkit else "simulate")
+    with tempfile.TemporaryDirectory(prefix="bc-move-", dir="/tmp") as tmp:
+        transitions(Path(tmp), "--test-host" if args.appkit else "simulate")

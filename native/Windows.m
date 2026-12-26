@@ -240,6 +240,7 @@ NSString *BCDetach(BCDict key) {
 }
 
 NSString *BCWindowRequest(NSString *op, NSString *body) {
+    if ([op isEqual:@"transition"]) return BCTransition();
     if ([op isEqual:@"survey"]) return BCSurvey(![body isEqual:@"background"], [body isEqual:@"probe"]);
     if ([op isEqual:@"apply"]) return BCApply(BCParse(body));
     if ([op isEqual:@"focus"]) return BCFocus(BCParse(body));

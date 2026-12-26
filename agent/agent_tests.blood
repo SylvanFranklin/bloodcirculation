@@ -67,6 +67,7 @@ test "Space slides postpone background observation but keep scrub previews respo
         let a = Agent { st, config_path: "$dir/config.toml", journal: Journal { path: "$dir/journal.jsonl" }, automatic: true }
         let n = a.st.backend.surveys
         a.system_event("slide")
+        assert a.status().busy && a.holds_input()
         a.st.session.now += 1499
         a.cycle(false)?
         assert a.st.backend.surveys == n && a.next_survey == a.st.session.now + 1
@@ -74,6 +75,16 @@ test "Space slides postpone background observation but keep scrub previews respo
         assert !a.previewing
         a.st.session.now += 1
         a.cycle(false)?
-        assert a.st.backend.surveys == n + 1
+        assert a.st.backend.surveys == n + 1 && !a.holds_input()
+    }
+}
+
+test "only actions dependent on the focused window wait for the arriving desktop" {
+    for command in ["focus next", "move 3 --follow", "move-tab 6", "move-direction up", "layout", "resize grow",
+                    "balance", "fullscreen", "float", "pin"] {
+        assert parse_action(command, false)?.uses_focus()
+    }
+    for command in ["status", "debug", "switch 6", "pause", "quit", "move-app com.example.App 2"] {
+        assert !parse_action(command, false)?.uses_focus()
     }
 }

@@ -1,0 +1,30 @@
+namespace bloodcirculation
+
+// A focused action must run against the arriving desktop. Inspection,
+// cancellation and recovery stay available while the animation is active.
+pub fn Action.uses_focus(action: Action) -> bool {
+    match action.verb {
+        "move" | "move-tab" | "move-direction" | "focus" | "layout" | "resize" |
+        "balance" | "fullscreen" | "float" | "pin" => true
+        _ => false
+    }
+}
+
+pub fn Agent.holds_input(a: Agent) -> bool {
+    a.automatic && !a.stepped && (a.settling || a.st.session.now < a.slide_until ||
+                                 a.st.backend.scan.overview || a.st.backend.scan.sleeping)
+}
+
+pub fn Agent.blocked_by_transition(mut a: Agent) -> bool needs { Bridge } {
+    if a.holds_input() { return true }
+    if !a.st.backend.live { return false }
+    // An event tap can deliver a key before the first Mission Control
+    // invalidation. Check WindowServer without launching a full AX survey.
+    if (try native("transition", "")) is .Ok(mode) {
+        if mode == "ready" { return false }
+    }
+    a.settling = true
+    a.st.stable = .None
+    a.next_survey = a.st.session.now + 50
+    true
+}

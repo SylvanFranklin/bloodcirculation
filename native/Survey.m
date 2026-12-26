@@ -238,6 +238,34 @@ static BOOL excluded(NSRunningApplication *app) {
            [key isEqualToString:@"com.apple.WindowManager"];
 }
 
+// Ignore unrelated always-on-top panels. Mission Control owns an on-screen
+// window covering a complete display, including menu bar and Dock.
+static BOOL shieldsDisplay(BCDict info, NSInteger layer, NSArray *screens) {
+    if ((layer != 18 && layer != 19) || !truth(info[(__bridge NSString *)kCGWindowIsOnscreen])) return NO;
+    NSString *owner = info[(__bridge NSString *)kCGWindowOwnerName];
+    if (![owner isEqual:@"WindowManager"] && !(layer == 18 && [owner isEqual:@"Dock"])) return NO;
+    CGRect frame = CGRectInset(BCServerFrame(info),-1,-1);
+    for (BCDict screen in (screens ?: BCScreens())) {
+        if (CGRectContainsRect(frame,BCRect(screen[@"bounds"]))) return YES;
+    }
+    return NO;
+}
+
+NSString *BCTransition(void) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    if (!windows) return @"busy";
+    __block BOOL blocked = NO;
+    for (BCDict info in windows) {
+        if (shieldsDisplay(info,[info[(__bridge NSString *)kCGWindowLayer] integerValue],nil)) {
+            blocked = YES;
+            break;
+        }
+    }
+    BCMainSync(^{ blocked = BCSleeping || BCObserveSpace(blocked); });
+    return blocked ? @"busy" : @"ready";
+}
+
 // Scope AX reads per application. Handles never enter the returned survey.
 // A queued input cancels the remaining background work between applications.
 NSString *BCSurvey(BOOL interactive, BOOL probe) {
@@ -268,14 +296,7 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
         if (!number) continue;
         [present addObject:number];
         NSInteger layer = [info[(__bridge NSString *)kCGWindowLayer] integerValue];
-        if (!probe && (layer == 18 || layer == 19) && truth(info[(__bridge NSString *)kCGWindowIsOnscreen])) {
-            NSString *name = info[(__bridge NSString *)kCGWindowOwnerName];
-            if ([name isEqual:@"WindowManager"] || (layer == 18 && [name isEqual:@"Dock"])) {
-                CGRect shield = CGRectInset(BCServerFrame(info),-1,-1);
-                for (BCDict screen in screens)
-                    if (CGRectContainsRect(shield,BCRect(screen[@"bounds"]))) overview = YES;
-            }
-        }
+        if (!probe && !overview && shieldsDisplay(info,layer,screens)) overview = YES;
         if (layer && layer != 3 && layer != 8) continue;
         NSNumber *owner = info[(__bridge NSString *)kCGWindowOwnerPID];
         if (owner) [owners addObject:owner];

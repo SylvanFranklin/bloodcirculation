@@ -11,6 +11,7 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } {
         }
         "tap-failed" => a.warn("Pointer input unavailable. Check macOS Accessibility permission.")
         "slide" => {
+            a.settling = a.automatic
             a.slide_until = a.st.session.now + 1500
             a.next_survey = a.slide_until
             a.st.stable = .None
@@ -21,6 +22,7 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } {
         "wake" | "display" | "space" => {
             a.clear_preview()
             a.st.stable = .None
+            a.settling = a.automatic
             if line == "space" { a.st.backend.scan.overview = true }
             a.st.defer_heal = a.st.session.now + 2000
             a.next_survey = 0
@@ -59,12 +61,23 @@ pub fn Agent.tick(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Prob
     a.publish()
 }
 
+// A held command keeps its reply socket until dispatch or cancellation.
+priv fn dispatch_line(mut a: Agent, line: str) -> Option<str> needs { std.sys.Fs, Files, Bridge } fails { Problem } {
+    let action = parse_action(line, false)?
+    if a.automatic && action.uses_focus() && a.blocked_by_transition() {
+        if Bridge.hold(line) != 0 { fail problem("Input queue full") }
+        return .None
+    }
+    .Some(a.control(action)?)
+}
+
 priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Problem } {
     let now = a.st.session.now
     let wake = if a.restoring { std.num.min(a.next_restore, a.next_check) }
                else if a.automatic { std.num.min(a.next_survey, a.next_check) } else { a.next_check }
     let wait = if wake <= now { 0 } else { std.num.min(wake - now, 750).to_i32() }
-    let n = Bridge.receive(wait)
+    let held = Bridge.next_held(if a.holds_input() { 0 } else { 1 })
+    let n = if held < 0 { Bridge.receive(wait) } else { held }
     let origin = Bridge.origin()
     let line = take_reply(n) catch {
         Problem { .. } => { Bridge.answer("error\ninvalid UTF-8"); return }
@@ -91,9 +104,9 @@ priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Proble
     }
     if origin == 5 { a.system_event(line); return }
     if origin == 1 || origin == 2 {
-        let outcome = try a.control(line)
-        if outcome is .Ok(message) {
-            if origin == 1 { Bridge.answer("ok\n$message") }
+        let outcome = try dispatch_line(mut a, line)
+        if outcome is .Ok(reply) {
+            if origin == 1 && reply is .Some(message) { Bridge.answer("ok\n$message") }
         } else if outcome is .Err(e) {
             if origin == 1 { Bridge.answer("error\n${e.message}") }
             else { a.warn("Command could not be applied") }

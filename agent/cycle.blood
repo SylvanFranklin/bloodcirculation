@@ -111,6 +111,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     let before = a.should_pause()
     a.st.backend.refresh(!interactive)?
     if a.st.backend.scan.sleeping || a.st.backend.scan.overview {
+        a.settling = true
         a.st.stable = .None
         a.clear_preview()
         a.next_survey = now + 250
@@ -145,6 +146,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
         recall.until = 0
     }
     if tick.retry_ms != 0 { a.next_survey = now + tick.retry_ms; return }
+    if now >= a.slide_until && a.st.backend.scan.complete { a.settling = false }
     let changed = a.st.session.dirty || revisions != a.st.session.state.revision || a.st.backend.writes != writes
     a.st.session.persist(a.st.dir)?
     if changed {

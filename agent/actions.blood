@@ -98,8 +98,7 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Brid
     a.last_action = a.st.session.now
 }
 
-pub fn Agent.control(mut a: Agent, line: str) -> str needs { Files, std.sys.Fs, Bridge } fails { Problem } {
-    let action = parse_action(line, false)?
+pub fn Agent.control(mut a: Agent, action: Action) -> str needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     let v = action.verb.clone()
     match v {
         "status" => return std.json.encode(a.status())
