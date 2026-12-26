@@ -1,0 +1,156 @@
+namespace bloodcirculation
+
+priv fn listed_bundles(group: Incidents, ranked: bool) -> Vec<str> {
+    let keys: Vec<str> = []
+    for key in group.bundles.keys_view() { keys.push(key.clone()) }
+    if ranked {
+        keys.sort_by { a, b =>
+            let x = group.bundles.get(a) ?? 0
+            let y = group.bundles.get(b) ?? 0
+            if x == y { std.Ord.cmp(a, b) } else { std.Ord.cmp(y, x) }
+        }
+    } else { keys.sort() }
+    keys
+}
+
+priv fn popular(group: Incidents) -> str {
+    let names: Vec<str> = []
+    for name in listed_bundles(group, true) {
+        if names.len() == 4 { break }
+        names.push("$name (${group.bundles.get(name) ?? 0})")
+    }
+    std.text.join(names, ", ")
+}
+
+priv fn recent(items: Vec<str>, separator: str) -> str {
+    let n = std.num.min(5, items.len())
+    let tail = items.slice(items.len() - n, items.len())
+    tail.reverse()
+    std.text.join(tail, separator)
+}
+
+priv fn append_arrangement(mut out: str, arrangement: Arrangement) {
+    let active: Vec<str> = []
+    for a in arrangement.active { active.push(label(a.id)) }
+    out.push("\nLast known arrangement: active ${std.text.join(active, ", ")}\n")
+    for i in 1..=LAST_LETTER + 1 {
+        let loose = i > LAST_LETTER
+        let group = Incidents { name: "" }
+        for w in arrangement.windows {
+            if w.owner is .Some(o) {
+                if o.id != i { continue }
+            } else if !loose || w.role != "unowned" { continue }
+            let key = w.bundle_id.clone()
+            if (try key.rfind(".")) is .Ok(dot) && dot + 1 < key.len() { key = key[dot + 1..].clone() }
+            group.add(key, 1)
+        }
+        if group.count == 0 { continue }
+        let name = if loose { "unowned" } else { label(i) }
+        let parts: Vec<str> = []
+        for key in listed_bundles(group, false) {
+            let count = group.bundles.get(key) ?? 1
+            parts.push(if count == 1 { key.clone() } else { "$key x$count" })
+        }
+        out.push("  $name: ${std.text.join(parts, ", ")}\n")
+    }
+}
+
+priv fn input_state(sys: SystemInfo, cfg: Option<Config>) -> str {
+    let secure = if !sys.secure { "off" } else if sys.secure_app.is_empty() { "on" }
+                 else { "on (${diagnostic_name(sys.secure_app)}, pid ${sys.secure_pid})" }
+    let out = "  secure_input: $secure\n  modifier_secure_input_immune: "
+    let paused: u64 = 0
+    if cfg is .Some(config) {
+        let mods = config.shortcuts.base() ?? 1
+        if mods & 12 != 0 { out.push("true (built-in shortcuts hold ⌃ or ⌘ and keep working during password entry)") }
+        else { out.push("false (⌥ shortcuts pause while any app holds Secure Input; ctrl+alt, cmd+alt or ctrl+alt+cmd keep working)") }
+        if sys.secure {
+            let plan = config.plan() ?? []
+            for b in plan { if b.chord.mods & 12 == 0 && b.command != "none" { paused += 1 } }
+        }
+    } else { out.push("unknown (config unreadable)") }
+    // The switcher intercepts Command-Tab for this process' lifetime only.
+    // We never change Dock symbolic-hotkey preferences.
+    out.push("\n  symbolic_cmd_tab_override: off\n")
+    if paused > 0 { out.push("  bindings_paused_by_secure_input: $paused (no ⌃ or ⌘ in their chord)\n") }
+    out
+}
+
+priv fn input_report(mut out: str, d: Diagnosis, live: str) {
+    out.push("\nInput & Shortcuts:\n$live  secure_input_blocked: ${d.blocked.count}")
+    if d.blocked.count > 0 { out.push(" (${popular(d.blocked)})") }
+    out.push("\n")
+    if d.held.count > 0 {
+        let suffix = if d.held.open.len() > 0 { ", still held" } else { "" }
+        out.push("  secure_input_held: ${d.held.count}x 1.5s or longer, longest ${duration(d.held.longest)}$suffix (${popular(d.held)})\n")
+    }
+    out.push("  event_tap_timeout: ${d.timeout}\n")
+    if d.user > 0 { out.push("  event_tap_disabled_by_input: ${d.user}\n") }
+    if d.held.count + d.blocked.count > 0 {
+        out.push("  macOS may report the frontmost app or loginwindow when another app holds Secure Input.\n")
+    }
+}
+
+pub fn Diagnosis.report(mut d: Diagnosis, live: str, missing: str) -> str {
+    let out = if !missing.is_empty() { "No arrangement journal at $missing yet. It is written by a running bloodcirculation agent." }
+              else if d.count == 0 { "No journal events in this period." }
+              else { "${d.count} events from ${age(d.now, d.oldest)} to ${age(d.now, d.latest)}" }
+    if d.skipped > 0 { out.push(" (${d.skipped} unreadable lines skipped)") }
+    if d.count > 0 {
+        out.push("\n\nAgent starts: ${d.starts.len()}, clean stops: ${d.stops}\n")
+        if !d.starts.is_empty() { out.push("${recent(d.starts, "\n")}\n") }
+        if !d.restores.is_empty() { out.push("Window restorations:\n${recent(d.restores, "\n")}\n") }
+        if d.remembered.count > 0 || d.expired.count > 0 {
+            out.push("Remembered placements: ${d.remembered.count} windows recalled")
+            if d.expired.count > 0 { out.push(", ${d.expired.count} left unclaimed") }
+            out.push("\n")
+            for group in [d.remembered.clone(), d.expired.clone()] {
+                for name in listed_bundles(group, false) {
+                    out.push("  $name: ${group.bundles.get(name) ?? 0} ${group.name}\n")
+                }
+            }
+        }
+        let wrong: u64 = 0
+        for group in d.corrections { wrong += group.count }
+        out.push("\nWrong placements (moved by hand within 120s of being placed): $wrong\n")
+        for group in d.corrections { out.push("  ${group.count}x ${group.name}: ${popular(group)}\n") }
+        if !d.marked.is_empty() { out.push("Marked wrong by hand (bloodcirculation ctl wrong): ${recent(d.marked, ", ")}\n") }
+        out.push("\nAnomalies (lasting at least 3s):\n")
+        let none = true
+        for group in mut d.anomalous {
+            if group.count == 0 { continue }
+            none = false
+            group.finish(d.now)
+            let open = if group.open.len() > 0 { ", ${group.open.len()} still open" } else { "" }
+            out.push("  ${group.name}  ${group.count}x  total ${duration(group.total)}  longest ${duration(group.longest)}$open")
+            out.push("  (${anomaly_description(group.name)})\n                  ${popular(group)}\n")
+        }
+        if none { out.push("  none\n") }
+    }
+    d.held.finish(d.now)
+    input_report(mut out, d, live)
+    if d.has_snapshot { append_arrangement(mut out, d.arrangement) }
+    out.trim_end()
+}
+
+pub fn doctor(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, Bridge, Files } fails { Problem } {
+    let hours = std.num.parse_u64(args.get(1) ?? "") ?? 0
+    if args.len() > 2 || (args.len() == 2 && (hours == 0 || hours > std.u64.MAX / 3600000)) {
+        fail usage("usage: bloodcirculation doctor [hours] (positive integer)")
+    }
+    let now = Files.millis(1)
+    let since = if hours == 0 { 0 } else { now - std.num.min(now, hours * 3600000) }
+    let d = Diagnosis { since, now }
+    let path = "${support()?}/journal.jsonl"
+    let missing = path.clone()
+    for file in ["$path.1",path.clone()] {
+        if file_exists(file)? {
+            d.read_journal(read_text(file)?)
+            missing = ""
+        }
+    }
+    let cfg: Option<Config> = try { open_document(config_path()?)?.config }
+    let raw = native("input-info", "") ?? "{}"
+    let sys: SystemInfo = std.json.decode(raw) ?? SystemInfo {}
+    d.report(input_state(sys, cfg), missing)
+}

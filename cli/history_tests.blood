@@ -1,0 +1,21 @@
+namespace bloodcirculation
+
+test "journal lookback rebuilds older state, skips torn writes and filters private fields" {
+    let summary = Diagnosis { now: 5000, since: 2000 }
+    let input = r##"{"t":1000,"kind":"snapshot","arrangement":{"active":[1],"windows":[{"window":4,"pid":21,"bundle_id":"org.extra.a","owner":1,"role":"tiled"}]}}
+{"kind":"torn"
+{"t":2000,"kind":"diff","active":["R"],"changes":[{"window":4,"after":{"window":4,"pid":21,"bundle_id":"org.extra.b","owner":"R","role":"tiled","title":"DO-NOT-PRINT"}}]}
+{"t":3000,"kind":"recall","bundle_id":"org.extra.b"}
+{"t":3050,"kind":"secure_input","state":"begin","app":"Example"}
+{"t":3200,"kind":"anomaly","state":"begin","anomaly":{"kind":"leaked","window":4,"bundle_id":"org.extra.b"}}
+{"t":4400,"kind":"secure_input","state":"end","duration_ms":2000}"##
+    summary.read_journal(input)
+    assert summary.skipped == 1 && summary.count == 5
+    assert summary.anomalous.len() == 1 && summary.held.longest == 2000
+    assert summary.arrangement.active[0] == address(28)
+    assert summary.arrangement.windows[0].bundle_id == "org.extra.b"
+    assert summary.remembered.count == 1
+    let report = summary.report("", "")
+    assert report.contains("1 unreadable lines skipped") && report.contains("1 still open")
+    assert report.contains("Last known arrangement: active R") && report.contains("  R: b") && !report.contains("DO-NOT-PRINT")
+}

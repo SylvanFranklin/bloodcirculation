@@ -1,0 +1,197 @@
+namespace bloodcirculation
+
+// The diagnostic reader uses only the public, title-free event fields. It
+// can start at a rotated file, skip a torn line, and run without an agent.
+@derive(std.Json)
+pub struct JournalEvent {
+    pub t: u64
+    pub kind: str
+    pub version: str = ""
+    pub restored_state: bool = false
+    pub slots: u64 = 0
+    pub parked: u64 = 0
+    pub remembered_apps: u64 = 0
+    pub reason: str = ""
+    pub requested: u64 = 0
+    pub failed: u64 = 0
+    pub bundle_id: str = ""
+    pub source: str = ""
+    pub unclaimed: u64 = 0
+    pub state: str = ""
+    pub app: Option<str> = .None
+    pub anomaly: Option<Anomaly> = .None
+    pub duration_ms: Option<u64> = .None
+    pub arrangement: Option<Arrangement> = .None
+    pub active: Option<Vec<Address>> = .None
+    pub changes: Vec<Change> = []
+}
+
+pub struct Incidents {
+    pub name: str
+    pub count: u64 = 0
+    pub bundles: Map<str, u64> = Map.new()
+    pub total: u64 = 0
+    pub longest: u64 = 0
+    pub open: Map<u32, u64> = Map.new()
+}
+
+pub struct Diagnosis {
+    pub since: u64
+    pub now: u64
+    pub oldest: u64 = 0
+    pub latest: u64 = 0
+    pub skipped: u64 = 0
+    pub count: u64 = 0
+    pub starts: Vec<str> = []
+    pub stops: u64 = 0
+    pub restores: Vec<str> = []
+    pub marked: Vec<str> = []
+    pub anomalous: Vec<Incidents> = []
+    pub corrections: Vec<Incidents> = []
+    pub remembered: Incidents = Incidents { name: "recalled" }
+    pub expired: Incidents = Incidents { name: "unclaimed" }
+    pub blocked: Incidents = Incidents { name: "blocked" }
+    pub held: Incidents = Incidents { name: "held" }
+    pub timeout: u64 = 0
+    pub user: u64 = 0
+    pub arrangement: Arrangement = Arrangement {}
+    pub has_snapshot: bool = false
+}
+
+pub fn diagnostic_name(text: str) -> str {
+    // Never pass terminal controls or arbitrary fields through an event.
+    if text.is_empty() || text.len() > 255 { return "unknown" }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 32 || b == 127 || b == '/' || b == '\\' { return "unknown" }
+    }
+    text.clone()
+}
+pub fn duration(ms: u64) -> str {
+    let sec = ms / 1000
+    if sec < 60 { return "${sec}s" }
+    if sec < 3600 { return "${sec / 60}m" }
+    if sec < 86400 { return "${sec / 3600}h ${sec % 3600 / 60}m" }
+    "${sec / 86400}d ${sec % 86400 / 3600}h"
+}
+pub fn age(now: u64, at: u64) -> str {
+    if now < at || now - at < 2000 { return "just now" }
+    "${duration(now - at)} ago"
+}
+
+pub fn Incidents.add(mut set: Incidents, bundle: str, number: u64) {
+    let name = diagnostic_name(bundle)
+    let n = set.bundles.get(name) ?? 0
+    if number > std.u64.MAX - set.count { return }
+    set.bundles.insert(name, n + number)
+    set.count += number
+}
+priv fn Incidents.close(mut set: Incidents, elapsed: u64) {
+    if elapsed <= std.u64.MAX - set.total { set.total += elapsed }
+    set.longest = std.num.max(set.longest, elapsed)
+}
+pub fn Incidents.finish(mut set: Incidents, now: u64) {
+    let durations: Vec<u64> = []
+    for key in set.open.keys_view() {
+        let at = set.open.get(key) ?? now
+        if now >= at { durations.push(now - at) }
+    }
+    for elapsed in durations { set.close(elapsed) }
+}
+
+priv fn Incidents.interval(mut set: Incidents, item: JournalEvent, bundle: str, window: u32) {
+    if item.state == "begin" {
+        set.add(bundle, 1)
+        set.open.insert(window, item.t)
+    } else if item.state == "end" && set.open.lookup(window) is .Some(at) {
+        let _ = set.open.remove(window)
+        let elapsed = item.duration_ms ?? (item.t - std.num.min(item.t, at))
+        set.close(elapsed)
+    }
+}
+
+priv fn tracking(mut list: Vec<Incidents>, key: str) -> u64 {
+    let index = list.find_index({ b => b.name == key }) ?? list.len()
+    if index == list.len() { list.push(Incidents { name: key.clone() }) }
+    index
+}
+
+pub fn anomaly_description(key: str) -> str {
+    match key {
+        "leaked" => "hidden workspace window on screen"
+        "stranded" => "visible workspace window off screen"
+        "parked_visible" => "parked window on screen"
+        "unadopted" => "managed window without a workspace"
+        "misplaced" => "tile away from its target"
+        "constrained_overlap" => "minimum window size caused overlap"
+        "missing" => "window absent from the window server"
+        "parking_exempt" => "window repeatedly rejected parking"
+        _ => ""
+    }
+}
+
+priv fn Diagnosis.consume(mut d: Diagnosis, event: JournalEvent) {
+    // Reconstruct the last arrangement even when its snapshot is older
+    // than the requested lookback. Only the counters are time-filtered.
+    if event.kind == "snapshot" && event.arrangement is .Some(a) {
+        d.arrangement = a.clone()
+        d.has_snapshot = true
+    } else if event.kind == "diff" && d.has_snapshot {
+        if event.active is .Some(active) { d.arrangement.active = active.clone() }
+        for edit in event.changes {
+            d.arrangement.windows.retain { w => w.window != edit.window }
+            if edit.after is .Some(row) { d.arrangement.windows.push(row.clone()) }
+        }
+    }
+    if event.t < d.since { return }
+    if d.count == 0 { d.oldest = event.t }
+    d.latest = event.t
+    d.count += 1
+    match event.kind {
+        "start" => {
+            let state = if event.restored_state { "resumed saved state" } else { "no saved state" }
+            let text = "  ${age(d.now, event.t)}: v${diagnostic_name(event.version)}, $state, ${event.slots} saved slots"
+            d.starts.push("$text, ${event.parked} parked, memory for ${event.remembered_apps} apps")
+            for group in mut d.anomalous { group.open = Map.new() }
+            d.held.open = Map.new()
+        }
+        "stop" => d.stops += 1
+        "restore" => {
+            let text = "  ${age(d.now, event.t)}: ${diagnostic_name(event.reason)}, ${event.requested} parked, ${event.failed} failed"
+            d.restores.push(text)
+        }
+        "marked_wrong" => d.marked.push(age(d.now, event.t))
+        "wrong_placement" => {
+            let name = match event.source {
+                "rule" => "routed by a rule"
+                "recall" => "recalled from memory"
+                _ => "opened on the active workspace"
+            }
+            let n = tracking(mut d.corrections, name)
+            d.corrections[n].add(event.bundle_id, 1)
+        }
+        "recall" => d.remembered.add(event.bundle_id, 1)
+        "recall_expired" => d.expired.add(event.bundle_id, event.unclaimed)
+        "event_tap_disabled" => {
+            if event.reason == "timeout" { d.timeout += 1 } else { d.user += 1 }
+        }
+        "secure_input" => {
+            let app = event.app ?? "unknown"
+            if event.state == "blocked" { d.blocked.add(app, 1) }
+            else { d.held.interval(event, app, 0) }
+        }
+        "anomaly" => if event.anomaly is .Some(a) && !anomaly_description(a.kind).is_empty() {
+            let n = tracking(mut d.anomalous, a.kind)
+            d.anomalous[n].interval(event, a.bundle_id, a.window)
+        }
+        _ => ()
+    }
+}
+
+pub fn Diagnosis.read_journal(mut d: Diagnosis, text: str) {
+    for line in text.split("\n") {
+        if line.is_empty() { continue }
+        let record: Option<JournalEvent> = try std.json.decode(line)
+        if record is .Some(event) { d.consume(event) } else { d.skipped += 1 }
+    }
+}

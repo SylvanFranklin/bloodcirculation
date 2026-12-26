@@ -38,6 +38,8 @@ pub struct Memory {
 pub struct Recall {
     pub app: App
     pub until: u64
+    pub bundle: str = ""
+    pub count: u64 = 0
     pub claimed: Vec<u64> = []
 }
 
@@ -211,7 +213,7 @@ pub fn Session.recall(mut s: Session, scan: Survey, events: [Decision]) -> Map<W
         let idx = s.recalls.find_index { item => item.app == app.id } ?? s.recalls.len()
         if idx == s.recalls.len() {
             let eligible = allow_recall(s, app, old)
-            s.recalls.push(Recall { app: app.id, until: if eligible { s.now + 60000 } else { 0 } })
+            s.recalls.push(Recall { app: app.id, bundle: app.bundle.clone(), count: old.windows.len(), until: if eligible { s.now + 60000 } else { 0 } })
         }
         if s.recalls[idx].until == 0 || s.now > s.recalls[idx].until { continue }
         pending.sort_by { i, j => std.Ord.cmp(app.windows[i].id.window_id, app.windows[j].id.window_id) }

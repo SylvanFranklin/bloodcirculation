@@ -8,7 +8,7 @@ BRIDGE_SRC = $(wildcard native/*.m)
 OBJS = $(patsubst native/%.m,$(BUILD)/objects/%.o,$(BRIDGE_SRC))
 FLAGS = -O3 -fobjc-arc -fblocks -fvisibility=hidden -mmacosx-version-min=15.0 \
         -Wall -Wextra -Werror -Wno-deprecated-declarations
-LIBS = -framework Carbon -framework AppKit -framework ApplicationServices -framework ServiceManagement
+LIBS = -framework Carbon -framework AppKit -framework ApplicationServices -framework ServiceManagement -framework IOKit
 
 .PHONY: all app release native check test smoke compat scenes clean archive
 all: app

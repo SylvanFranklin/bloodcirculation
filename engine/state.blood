@@ -59,6 +59,7 @@ pub struct Client {
     pub honored: u64 = 0
     pub opened: u64 = 0
     pub moved: bool = false
+    pub source: str = "active"
 }
 
 pub fn Client.listed(c: Client) -> bool {

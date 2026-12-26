@@ -120,6 +120,11 @@ def integration(directory, mode):
         stop()
         events = [json.loads(x)["kind"] for x in (directory / "journal.jsonl").read_text().splitlines()]
         assert events.count("start") == events.count("stop") == 2 and "marked_wrong" in events
+        summary = cli("doctor", "1")
+        assert "Agent starts: 2, clean stops: 2" in summary and "Marked wrong by hand" in summary, summary
+        assert "Window restorations:" in summary and "Last known arrangement: active" in summary, summary
+        assert "unreadable lines" not in summary and "event_tap_timeout: 0" in summary, summary
+        assert "positive integer" in cli("doctor", "0", ok=False)
         for p in directory.glob("*.json*"):
             assert stat.S_IMODE(p.stat().st_mode) == 0o600
         p = json.loads(FIXTURE.read_text())["apps"][0]["windows"][0]

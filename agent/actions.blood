@@ -51,7 +51,7 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, Bridge } fails {
     if v == "move" && before is .Some(i) && a.st.session.state.clients[i].desk != old &&
          a.st.session.state.clients[i].moved {
         let c = a.st.session.state.clients[i].clone()
-        let via = if c.rule.home != 0 { "rule" } else { "active" }
+        let via = if c.source == "recall" { "recall" } else if c.source == "rule" { "rule" } else { "active" }
         let elapsed = if a.st.session.now >= c.opened { a.st.session.now - c.opened } else { 0 }
         if elapsed <= 120000 {
             let fields = ",\"bundle_id\":${std.json.encode(c.bundle)},\"window\":${c.window.window_id},\"source\":\"$via\""

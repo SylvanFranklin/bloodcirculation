@@ -113,7 +113,25 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     let was = a.st.session.state.active()
     let revisions = a.st.session.state.revision
     let writes = a.st.backend.writes
-    let _ = a.st.observe()?
+    let events = a.st.observe()?
+    for event in events {
+        if event is .WindowInserted { slot, window } && a.st.session.state.index(slot) is .Some(i) {
+            let c = a.st.session.state.clients[i]
+            if c.source == "recall" {
+                let workspace = std.json.encode(address(c.desk))
+                let fields = ",\"bundle_id\":${std.json.encode(c.bundle)},\"window\":${window.window_id}"
+                a.journal.line("recall", "$fields,\"workspace\":$workspace,\"floating\":${c.mode != .Tile}")
+            }
+        }
+    }
+    for recall in mut a.st.session.recalls {
+        if recall.until == 0 || now <= recall.until { continue }
+        if recall.count > recall.claimed.len() {
+            let left = recall.count - recall.claimed.len()
+            a.journal.line("recall_expired", ",\"bundle_id\":${std.json.encode(recall.bundle)},\"unclaimed\":$left")
+        }
+        recall.until = 0
+    }
     if a.st.backend.scan.mouse_down { a.next_survey = now + 120; return }
     if !interactive && Bridge.pending() != 0 { a.next_survey = now + 50; return }
     a.st.present(false)?

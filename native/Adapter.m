@@ -2,6 +2,7 @@
 // AppKit and Carbon UI operations. AX messaging stays on worker lanes.
 #import "Circulation.h"
 #import <libproc.h>
+#import <IOKit/IOKitLib.h>
 #import <unistd.h>
 
 BCCallbacks BCPort;
@@ -113,18 +114,46 @@ static NSString *otherManager(void) {
     return @"";
 }
 
+// Access only the secure-input owner for this console user. No input text,
+// window attributes, process arguments or executable paths are collected.
+static pid_t inputOwner(void) {
+    io_registry_entry_t root = IORegistryGetRootEntry(kIOMainPortDefault);
+    if (!root) return 0;
+    id users = CFBridgingRelease(IORegistryEntryCreateCFProperty(root,CFSTR("IOConsoleUsers"),NULL,0));
+    IOObjectRelease(root);
+    if (![users isKindOfClass:NSArray.class]) return 0;
+    for (BCDict user in users) {
+        if (![user isKindOfClass:NSDictionary.class]) continue;
+        NSNumber *owner = user[@"kCGSSessionUserIDKey"];
+        if (owner && owner.unsignedIntValue != getuid()) continue;
+        NSNumber *process = user[@"kCGSSessionSecureInputPID"];
+        if ([process isKindOfClass:NSNumber.class] && process.intValue > 0) return process.intValue;
+    }
+    return 0;
+}
+
+static BCDict inputInfo(void) {
+    BOOL secure = IsSecureEventInputEnabled();
+    pid_t pid = secure ? inputOwner() : 0;
+    NSRunningApplication *owner = pid > 0 ? [NSRunningApplication runningApplicationWithProcessIdentifier:pid] : nil;
+    return @{@"secure":BCB(secure),@"secure_pid":@(pid),@"secure_app":owner.localizedName ?: owner.bundleIdentifier ?: @""};
+}
+
 static NSString *systemInfo(void) {
     __block BCDict info;
     BCMainSync(^{
-        info = @{@"accessibility":BCB(AXIsProcessTrusted()), @"secure":BCB(IsSecureEventInputEnabled()),
+        NSMutableDictionary *snapshot = [inputInfo() mutableCopy];
+        [snapshot addEntriesFromDictionary:@{@"accessibility":BCB(AXIsProcessTrusted()),
                  @"other":otherManager(), @"legacy_dir":[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Spaceman"], @"login":BCLogin(), @"option_symbols":BCB(BCOptionSymbols()),
-                 @"reduce_motion":BCB(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)};
+                 @"reduce_motion":BCB(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)}];
+        info = snapshot;
     });
     return BCJSON(info);
 }
 
 NSString *BCSystemRequest(NSString *op, NSString *body) {
     if ([op isEqualToString:@"screens"]) return BCJSON(BCScreens());
+    if ([op isEqualToString:@"input-info"]) return BCJSON(inputInfo());
     if ([op isEqualToString:@"system"]) return systemInfo();
     if ([op isEqualToString:@"wait"]) {
         [NSThread sleepForTimeInterval:MIN(1.0, MAX(0, body.integerValue)/1000.0)];

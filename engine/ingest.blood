@@ -86,7 +86,8 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
         if launched { s.launch_id = 0 }
     }
     let consumed = mode == .Tile || (rule.home != 0 && !rule.floating)
-    let c = Client { slot, window: w.id, bundle: app.bundle.clone(), desk: id, mode, rule,
+    let source = if routed { "rule" } else if recalled { "recall" } else { "active" }
+    let c = Client { slot, source, window: w.id, bundle: app.bundle.clone(), desk: id, mode, rule,
                      resizable: w.resizable, frame: w.frame, consumed_route: consumed,
                      floating: if mode == .Tile { empty_rect() } else { floating }, opened: s.now }
     s.state.clients.push(c)
@@ -209,6 +210,16 @@ pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Pro
         s.transient.cycle += 1
         let held = Observation { cycle: s.transient.cycle, mouse_down: true, applications: [] }
         return reconcile(mut s.state.model, held, s.evidence, 2, [])
+    }
+    // A routed window may disappear before the overlap settles. A stale
+    // handoff must not keep a 150 ms observation timer alive indefinitely.
+    if s.transient.handoff.len() > 0 {
+        let expired: Vec<Window> = []
+        for key in s.transient.handoff.keys_view() {
+            let start = s.transient.handoff.get(key) ?? 0
+            if s.now > start + 2000 || scan.gone(key) { expired.push(key) }
+        }
+        for key in expired { let _ = s.transient.handoff.remove(key) }
     }
     let obs = s.observe(scan)
     let except: Vec<Window> = []
