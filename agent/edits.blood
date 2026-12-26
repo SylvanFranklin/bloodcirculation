@@ -133,6 +133,7 @@ pub fn Document.adjust(mut target: Document, e: Edit) fails { Problem } {
 }
 
 pub fn Agent.edit(mut a: Agent, e: Edit) needs { std.sys.Fs, Files, Bridge } fails { Problem } {
+    if e.group == "setup" { a.tour(e)?; return }
     let d = open_document(a.config_path)?
     let old = d.source.clone()
     d.adjust(e)?

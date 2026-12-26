@@ -73,6 +73,10 @@ pub fn Agent.check_system(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fail
             a.next_survey = 0
         }
     }
+    if before != (a.sys.accessibility && a.sys.other.is_empty()) {
+        a.dirty_ui = true
+        if a.setup.pending && a.sys.accessibility && a.sys.other.is_empty() { a.last_error = .None }
+    }
     a.note_input()
     a.refresh_config()?
     let permitted = a.sys.accessibility && a.sys.other.is_empty()

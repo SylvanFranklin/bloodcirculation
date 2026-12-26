@@ -1,0 +1,217 @@
+namespace bloodcirculation
+
+// Window identities stay on the worker. Only bundle IDs and the suggested
+// workspace map go to the tour. No route is added to the configuration.
+@derive(std.Json)
+pub struct Setup {
+    pub pending: bool = false
+    pub welcome: bool = false
+    pub stage: str = ""
+    pub ready: bool = false
+    pub undoable: bool = false
+    pub plan: SetupPlan = SetupPlan {}
+}
+
+pub fn Agent.check_setup(mut a: Agent) needs { Files } fails { Problem } {
+    let path = a.st.dir.clone()
+    if Files.mtime("$path/paused-after-skip") != 0 {
+        a.setup.pending = true
+        a.manually_paused = true
+        return
+    }
+    if Files.mtime("$path/onboarding-complete") != 0 { return }
+    if a.sys.accessibility && Files.mtime("$path/onboarding-step") == 0 {
+        save_state("$path/onboarding-complete", "1\n")?
+        return
+    }
+    a.setup.pending = true
+    a.setup.welcome = true
+    a.setup.stage = if a.sys.accessibility { "arrange" } else { "setup" }
+    a.manually_paused = true
+}
+
+pub fn Agent.complete_setup(mut a: Agent) needs { Files } fails { Problem } {
+    let path = a.st.dir.clone()
+    save_state("$path/onboarding-complete", "1\n")?
+    if Files.unlink("$path/paused-after-skip") != 0 || Files.unlink("$path/onboarding-step") != 0 {
+        fail problem("could not clear setup marker")
+    }
+    a.setup.pending = false
+    a.setup.welcome = false
+    a.dirty_ui = true
+}
+
+priv fn hold(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+    a.pause(true)
+    a.setup.pending = true
+    a.setup.welcome = false
+    save_state("${a.st.dir}/paused-after-skip", "1\n")?
+}
+
+priv fn preview_plan(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+    if !a.sys.accessibility || !a.sys.other.is_empty() || a.restoring { fail problem("desktop is not ready") }
+    a.st.backend.refresh(false)?
+    let scan = a.st.backend.scan
+    if !scan.complete || scan.overview || scan.sleeping { fail problem("desktop unavailable") }
+    a.st.session.set_screens(scan.screens)?
+    let apps = a.st.inventory()
+    if a.st.backend.live {
+        let names: Vec<str> = []
+        for app in apps { names.push(app.bundle.clone()) }
+        if (try native("categories", std.json.encode(names))) is .Ok(raw) {
+            let categories: Map<str, str> = std.json.decode(raw) ?? Map.new()
+            for app in mut apps { app.category = categories.get(app.bundle) ?? "" }
+        }
+    }
+    a.setup.plan = a.st.session.suggest(apps)
+    a.setup_apps = move apps
+    a.setup.ready = true
+    a.setup.stage = "arrange"
+    if a.setup.pending { save_state("${a.st.dir}/onboarding-step", "arrange\n")? }
+}
+
+pub fn SetupPlan.arrange(p: SetupPlan, mut s: Session) fails { Problem } {
+    for card in p.cards { s.require_desk(card.desk)? }
+    let taken: Map<str, u64> = Map.new()
+    let slots: Vec<u64> = []
+    for c in s.state.clients {
+        if c.resizable && c.listed() && c.mode != .Pin { slots.push(c.slot) }
+    }
+    slots.sort_by { x, y =>
+        let i = s.state.index(x) ?? 0
+        let j = s.state.index(y) ?? 0
+        std.Ord.cmp(s.state.clients[i].window.window_id, s.state.clients[j].window.window_id)
+    }
+    for slot in slots {
+        let .Some(i) = s.state.index(slot) else { continue }
+        let bundle = s.state.clients[i].bundle.clone()
+        if p.floating.contains(bundle) {
+            if s.state.clients[i].mode == .Tile { s.float_window(slot, false)? }
+            continue
+        }
+        let n = taken.get(bundle) ?? 0
+        let dest: u64 = 0
+        let count: u64 = 0
+        for card in p.cards {
+            for item in card.tiles {
+                if item != bundle { continue }
+                if count <= n { dest = card.desk }
+                count += 1
+            }
+        }
+        if dest == 0 { continue }
+        taken.insert(bundle, n + 1)
+        s.relocate(slot, dest, true)?
+        if s.state.clients[i].mode == .Float && !s.state.clients[i].rule.floating { s.float_window(slot, false)? }
+    }
+    s.warp = false
+    s.touch()
+    s.arrange()
+}
+
+// Snapshot the pre-layout bounds after the observation and before any
+// placement. A currently parked window contributes its durable original.
+priv fn apply_plan(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+    if !a.setup.ready || !a.sys.accessibility || !a.sys.other.is_empty() || a.restoring {
+        fail problem("desktop is not ready for arrangement")
+    }
+    a.st.backend.refresh(false)?
+    if !a.st.backend.scan.complete || a.st.backend.scan.sleeping || a.st.backend.scan.overview ||
+        a.st.backend.scan.mouse_down || a.st.session.screens != a.st.backend.scan.screens {
+        fail problem("desktop changed during setup")
+    }
+    let _ = a.st.observe()?
+    let undo: Vec<Parked> = []
+    for c in a.st.session.state.clients {
+        if !c.listed() { continue }
+        let frame = a.st.ledger.original(c.window) ?? c.frame
+        if frame.valid() && on_screen(a.st.session.screens, frame) { undo.push(Parked { key: c.window, value: frame }) }
+    }
+    a.ready(true)?
+    if !a.automatic { fail problem("cannot start automatic tiling") }
+    let prior = a.st.begin()
+    if (try a.setup.plan.arrange(mut a.st.session)).is_err() {
+        a.st.session.state = move prior.state
+        a.pause(true)
+        fail problem("could not arrange windows")
+    }
+    a.setup_undo = move undo
+    a.setup.undoable = !a.setup_undo.is_empty()
+    if (try a.st.finish(move prior)).is_err() { a.pause(true); fail problem("some windows could not be placed") }
+    a.setup.stage = "started"
+    a.complete_setup()?
+    a.changed(true)
+    a.next_survey = a.st.session.now + 100
+}
+
+priv fn undo_plan(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+    if !a.setup.undoable { fail problem("no arrangement to undo") }
+    hold(mut a)?
+    a.st.backend.refresh(false)?
+    let records = a.st.ledger.entries.clone()
+    for p in mut records {
+        if a.setup_undo.find({ entry => entry.key == p.key }) is .Some(saved) { p.value = saved.value }
+    }
+    a.st.ledger.replace(move records)?
+    let count = a.st.ledger.entries.len()
+    let failed = a.st.recover(true)?
+    a.journal.restoration("undo arrangement", count, failed)
+    a.restoring = failed > 0
+    let moves: Vec<Motion> = []
+    for item in a.setup_undo {
+        if !on_screen(a.st.backend.scan.screens, item.value) { continue }
+        if a.st.backend.scan.locate(item.key) is .Some((i, j)) && a.st.backend.scan.apps[i].status == "complete" {
+            let r = a.st.backend.scan.apps[i].windows[j]
+            if r.suspended() || r.frame.near(item.value, 1) { continue }
+            moves.push(Motion { id: item.key, frame: item.value, operation: .Restore, resize: r.resizable })
+        }
+    }
+    let results = a.st.backend.apply(moves)?
+    let partial: u64 = 0
+    for i in 0..moves.len() {
+        if !results[i].verified || !results[i].frame.near(moves[i].frame, 2) { partial += 1 }
+    }
+    let cfg = a.st.session.config.clone()
+    a.st.session = new_session(move cfg, a.st.backend.scan.screens, a.st.session.now)?
+    a.st.session.touch()
+    a.st.session.persist(a.st.dir)?
+    a.st.accepted = Map.new()
+    a.setup_undo.clear()
+    a.setup = Setup { pending: true, stage: "undone" }
+    if partial > 0 { a.warn("Some apps kept their tiled size.") }
+}
+
+pub fn Agent.tour(mut a: Agent, e: Edit) needs { Files, Bridge } fails { Problem } {
+    if !a.stopping.is_empty() { return }
+    let cmd = e.args.get(0) ?? ""
+    let value = e.args.get(1) ?? ""
+    a.dirty_ui = true
+    match cmd {
+        "close" => {
+            if a.setup.pending { hold(mut a)? }
+            a.setup.stage = ""
+            a.setup.ready = false
+        }
+        "preview" => preview_plan(mut a)?
+        "shift" => {
+            let source = std.num.parse_u64(value) ?? 0
+            let dest = std.num.parse_u64(e.args.get(2) ?? "") ?? 0
+            a.setup.plan.shift(source, e.index, dest)?
+        }
+        "float" => a.setup.plan.toggle_app(a.setup_apps, value)?
+        "apply" => apply_plan(mut a)?
+        "undo" => undo_plan(mut a)?
+        "skip" => {
+            a.ready(true)?
+            if !a.automatic { fail problem("could not start tiling") }
+            a.complete_setup()?
+            a.setup.stage = "started"
+        }
+        "finish" => {
+            if a.automatic { a.complete_setup()? }
+            a.setup_undo.clear()
+            a.setup = Setup { pending: a.setup.pending }
+        }
+        _ => fail problem("unknown setup action")
+    }
+}

@@ -38,6 +38,9 @@ pub struct Agent {
     pub st: Station
     pub config_path: str
     pub journal: Journal
+    pub setup: Setup = Setup {}
+    pub setup_apps: Vec<SetupApp> = []
+    pub setup_undo: Vec<Parked> = []
     pub sys: SystemInfo = SystemInfo {}
     pub automatic: bool = false
     pub manually_paused: bool = false

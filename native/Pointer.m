@@ -78,7 +78,7 @@ static void modifiers(CGEventFlags flags) {
     NSUInteger ticket = ++overlayTicket;
     double delay = now() - lastKey < 2 ? .32 : .15;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
-        if (ticket == overlayTicket && tap && !tracked && !BCRecording() && !BCSwitchActive()) {
+        if (ticket == overlayTicket && tap && !tracked && !BCRecording() && !BCPracticing() && !BCSwitchActive()) {
             overlay = YES;
             showAtPointer();
         }
@@ -219,6 +219,7 @@ static BOOL startKey(CGEventRef event) {
         if (moving && dragged) gesture(@{@"kind":@"cancel",@"window":dragged},NO);
         moving = NO;
     }
+    if (BCPracticing()) return NO;
     if (BCRecording()) {
         if (NSApp.active) { BCRecordKey(code,flags); return YES; }
         return NO;

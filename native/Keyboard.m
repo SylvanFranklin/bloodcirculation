@@ -167,7 +167,7 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
         __block BOOL ok;
         NSArray *keys = BCParse(body)[@"keys"];
         BCMainSync(^{
-            NSArray *previous = activeKeys;
+            NSArray *previous = activeKeys ?: saved;
             NSArray *plan = translated(keys);
             // Input-source changes without a usable replacement keep the old
             // registrations intact.
@@ -175,6 +175,7 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
             if (!ok && [op isEqual:@"try-hotkeys"] && previous && !activeKeys && !bindKeys(previous))
                 BCPost(BC_SYSTEM, @"hotkey-loss");
             if (ok) {
+                if ((BCRecording() || BCPracticing()) && activeKeys) { saved = activeKeys; unbind(); }
                 BCObserveStart();
                 BCEnablePointer();
             }
@@ -196,7 +197,7 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
 void BCSuspendHotkeys(BOOL suspend) {
     if (suspend) {
         if (!saved && activeKeys) { saved = activeKeys; unbind(); }
-        BCReleaseCommandTab();
+        if (BCSwitchActive()) BCSwitchKey(@"cancel");
     } else if (saved) {
         if (!activeKeys && !bindKeys(saved)) BCPost(BC_SYSTEM,@"hotkey-loss");
         saved = nil;

@@ -1,0 +1,67 @@
+namespace bloodcirculation
+
+test "suggestions balance by role and by main and secondary display width" {
+    let pages = test_screens()
+    let s = new_session(Config {}, pages, 0)?
+    let apps: Vec<SetupApp> = [
+        SetupApp { bundle: "net.imput.helium", count: 3 },
+        SetupApp { bundle: "com.jetbrains.idea", count: 2 },
+        SetupApp { bundle: "com.apple.MobileSMS", count: 4 },
+        SetupApp { bundle: "io.example.docs", category: "public.app-category.productivity", count: 1, small: false },
+        SetupApp { bundle: "org.small.helper", count: 2 },
+        SetupApp { bundle: "com.apple.calculator", count: 1, small: false }
+    ]
+    let p = s.suggest(apps)
+    assert chunks(4, 3) == [2, 2] && chunks(7, 3) == [3, 2, 2]
+    assert p.cards[0].tiles == ["net.imput.helium", "net.imput.helium"]
+    assert p.cards[1].tiles.len() == 2 && p.cards[2].tiles.len() == 1
+    assert p.cards[3].desk == 6 && p.cards[3].tiles.len() == 2
+    assert p.cards[4].desk == 7 && p.cards[4].tiles == ["io.example.docs"]
+    assert p.cards[5].tiles.len() == 2 && p.floating.len() == 2
+    p.shift(1, 1, 6)?
+    assert p.cards[0].tiles.len() == 1 && p.cards[3].tiles.len() == 3
+    p.toggle_app(apps, "net.imput.helium")?
+    assert p.cards[0].tiles.is_empty() && p.floating.len() == 3
+    p.toggle_app(apps, "net.imput.helium")?
+    assert p.cards[0].tiles.len() == 3 && p.floating.len() == 2
+}
+
+test "setup preview is read-only, arrangement moves once and undo restores original frames" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-arrange")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        scan.apps[0].bundle = "com.apple.Terminal"
+        scan.apps[1].bundle = "net.imput.helium"
+        scan.apps[1].windows[0].title = .Some("secret fixture title")
+        let path = "$dir/fixture.json"
+        let config = "$dir/config.toml"
+        save_state(path, std.json.encode(scan))?
+        let a = boot(dir, config, path)?
+        a.pause(true)
+        a.sys.accessibility = false
+        a.check_setup()?
+        assert a.setup.pending && a.setup.welcome
+        a.sys.accessibility = true
+        a.tour(Edit { group: "setup", args: ["preview"] })?
+        assert a.st.backend.writes == 0 && a.setup.ready
+        assert !std.json.encode(a.view()).contains("secret fixture title")
+        assert a.setup.plan.cards[1].tiles == ["com.apple.Terminal"]
+        a.tour(Edit { group: "setup", args: ["apply"] })?
+        assert a.automatic && a.setup.undoable && !a.setup.pending
+        assert a.st.ledger.entries.len() == 1 && !file_exists(config)?
+        a.tour(Edit { group: "setup", args: ["undo"] })?
+        assert !a.automatic && a.setup.pending && !a.setup.undoable
+        assert a.st.ledger.entries.is_empty() && a.st.session.state.clients.is_empty()
+        for app in scan.apps {
+            let r = app.windows[0]
+            assert a.st.backend.scan.reading(r.id) is .Some(observed) && observed.frame == r.frame
+        }
+        assert file_exists("$dir/paused-after-skip")?
+        a.check_setup()?
+        assert a.manually_paused
+        let _ = a.control("resume")?
+        assert a.automatic && !file_exists("$dir/paused-after-skip")?
+    }
+}

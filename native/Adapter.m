@@ -130,6 +130,16 @@ NSString *BCSystemRequest(NSString *op, NSString *body) {
         [NSThread sleepForTimeInterval:MIN(1.0, MAX(0, body.integerValue)/1000.0)];
         return @"";
     }
+    if ([op isEqualToString:@"categories"]) {
+        NSMutableDictionary *categories = [NSMutableDictionary dictionary];
+        for (NSString *key in BCParse(body)) {
+            NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:key];
+            if (!url) continue;
+            NSString *category = BCString([[NSBundle bundleWithURL:url] objectForInfoDictionaryKey:@"LSApplicationCategoryType"]);
+            if (category.length) categories[key] = category;
+        }
+        return BCJSON(categories);
+    }
     if ([op isEqualToString:@"launch"]) {
         NSURL *url = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:body];
         if (!url) return BCError(@"Application not found");

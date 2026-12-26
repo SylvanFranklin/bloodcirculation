@@ -25,6 +25,7 @@ pub fn boot(dir: str, path: str, simulation: str) -> Agent needs { std.sys.Fs, B
         a.st.backend.refresh(false)?
         if a.st.recover(false)? > 0 { a.warn("Some windows are still awaiting recovery.") }
     }
+    if live { a.check_setup()? }
     a.ready(false)?
     a
 }

@@ -1,0 +1,160 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct Suggestion {
+    pub desk: u64
+    pub display: u64
+    pub name: str
+    pub tiles: Vec<str> = []
+}
+@derive(std.Json)
+pub struct SetupPlan {
+    pub cards: Vec<Suggestion> = []
+    pub floating: Vec<str> = []
+}
+
+pub fn include_app(mut apps: Vec<SetupApp>, bundle: str, frame: Rect, resizable: bool) {
+    if bundle.is_empty() { return }
+    let n = apps.find_index({ a => a.bundle == bundle }) ?? apps.len()
+    if n == apps.len() { apps.push(SetupApp { bundle: bundle.clone() }) }
+    if resizable { apps[n].count += 1 }
+    if frame.width >= 480 || frame.height >= 480 { apps[n].small = false }
+}
+
+pub fn Station.inventory(st: Station) -> Vec<SetupApp> {
+    let apps: Vec<SetupApp> = []
+    for a in st.backend.scan.apps {
+        if a.status != "complete" { continue }
+        for r in a.windows {
+            if r.suspended() || r.layer != 0 || r.modal { continue }
+            let resizable = r.resizable && !r.dialog
+            if st.session.config.disposition(a.bundle, r.title, resizable, false).ignored { continue }
+            let frame = st.ledger.original(r.id) ?? r.frame
+            if !on_screen(st.backend.scan.screens, frame) { continue }
+            include_app(mut apps, a.bundle, frame, resizable)
+        }
+    }
+    for entry in st.ledger.entries {
+        if st.backend.scan.locate(entry.key).is_some() { continue }
+        if st.session.state.physical(entry.key) is .Some(i) {
+            let c = st.session.state.clients[i]
+            include_app(mut apps, c.bundle, entry.value, c.resizable)
+        }
+    }
+    apps
+}
+
+priv fn role_position(role: u64, dual: bool) -> (u64, u64) {
+    let pos = if role > 4 { 3 } else { role }
+    if dual && pos >= 2 { (1, pos - 2) } else { (0, pos) }
+}
+
+pub fn chunks(count: u64, cap: u64) -> Vec<u64> {
+    if count == 0 || cap == 0 { return [] }
+    let n = (count + cap - 1) / cap
+    let out: Vec<u64> = []
+    for i in 0..n { out.push(count / n + (if i < count % n { 1 } else { 0 })) }
+    out
+}
+
+priv fn home(plan: SetupPlan, role: u64) -> u64 {
+    let dual = plan.cards.find_index({ c => c.display == 1 }).is_some()
+    let (d, pos) = role_position(role, dual)
+    let last: u64 = 0
+    let count: u64 = 0
+    for i in 0..plan.cards.len() {
+        if plan.cards[i].display != d { continue }
+        last = i
+        if pos == count { break }
+        count += 1
+    }
+    last
+}
+
+priv fn vacant(plan: SetupPlan, display: u64) -> u64 {
+    if plan.cards.find_index({ c => c.display == display && c.tiles.is_empty() }) is .Some(i) { return i }
+    if plan.cards.find_index({ c => c.tiles.is_empty() }) is .Some(i) { return i }
+    let min = std.u64.MAX
+    let best: u64 = 0
+    for i in 0..plan.cards.len() {
+        if plan.cards[i].display != display || plan.cards[i].tiles.len() >= min { continue }
+        best = i
+        min = plan.cards[i].tiles.len()
+    }
+    best
+}
+
+pub fn Session.suggest(s: Session, apps: [SetupApp]) -> SetupPlan {
+    let plan = SetupPlan {}
+    for d in 0..std.num.min(2, s.screens.len()) {
+        for id in s.ordered(d, false) {
+            if canonical(id) <= 10 { plan.cards.push(Suggestion { desk: id, name: label(id), display: d }) }
+        }
+    }
+    for app in apps { if app.prefers_float() { plan.floating.push(app.bundle.clone()) } }
+    if plan.cards.is_empty() || plan.cards[0].display != 0 { plan.cards.clear(); return plan }
+    let overflow: Vec<Suggestion> = []
+    for role in 0..6 {
+        let tiles: Vec<str> = []
+        for app in apps {
+            if app.prefers_float() || setup_role(app.bundle, app.category) != role { continue }
+            for _ in 0..app.count { tiles.push(app.bundle.clone()) }
+        }
+        if tiles.is_empty() { continue }
+        let i = home(plan, role)
+        let d = plan.cards[i].display
+        let cap: u64 = if s.screens[d].display.frame.width <= 1728 { 2 } else { 3 }
+        let used = plan.cards[i].tiles.len()
+        let room = cap - std.num.min(used, cap)
+        let n = std.num.min(room, chunks(tiles.len(), cap)[0])
+        for j in 0..n { plan.cards[i].tiles.push(tiles[j].clone()) }
+        for size in chunks(tiles.len() - n, cap) {
+            overflow.push(Suggestion { desk: 0, display: d, name: "", tiles: tiles.slice(n, n + size) })
+            n += size
+        }
+    }
+    for extra in overflow {
+        let i = vacant(plan, extra.display)
+        for bundle in extra.tiles { plan.cards[i].tiles.push(bundle.clone()) }
+    }
+    let dual = plan.cards.find_index({ c => c.display == 1 }).is_some()
+    let shown: u64 = if dual { 2 } else { 4 }
+    let final: Vec<Suggestion> = []
+    for d in 0..2 {
+        let end = shown
+        let index: u64 = 0
+        for c in plan.cards {
+            if c.display != d { continue }
+            index += 1
+            if !c.tiles.is_empty() { end = std.num.max(end, index) }
+        }
+        for c in plan.cards {
+            if c.display == d && end > 0 { final.push(c.clone()); end -= 1 }
+        }
+    }
+    plan.cards = move final
+    plan
+}
+
+pub fn SetupPlan.shift(mut plan: SetupPlan, source: u64, index: u64, dest: u64) fails { Problem } {
+    if source == dest { return }
+    let .Some(i) = plan.cards.find_index({ c => c.desk == source }) else { fail problem("missing setup workspace") }
+    let .Some(j) = plan.cards.find_index({ c => c.desk == dest }) else { fail problem("missing setup target") }
+    if index >= plan.cards[i].tiles.len() { fail problem("missing setup window") }
+    let name = plan.cards[i].tiles[index].clone()
+    let _ = plan.cards[i].tiles.try_remove(index)
+    plan.cards[j].tiles.push(name)
+}
+
+pub fn SetupPlan.toggle_app(mut plan: SetupPlan, apps: Vec<SetupApp>, name: str) fails { Problem } {
+    let .Some(app) = apps.find({ a => a.bundle == name }) else { fail problem("missing setup app") }
+    if plan.floating.contains(name) {
+        if plan.cards.is_empty() { fail problem("no setup workspaces") }
+        let i = home(plan, setup_role(name, app.category))
+        plan.floating.retain { n => n != name }
+        for _ in 0..std.num.max(app.count, 1) { plan.cards[i].tiles.push(name.clone()) }
+    } else {
+        for card in mut plan.cards { card.tiles.retain { n => n != name } }
+        plan.floating.push(name.clone())
+    }
+}

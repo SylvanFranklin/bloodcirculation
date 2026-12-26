@@ -37,6 +37,11 @@ pub fn scene(pane: str, output: str) -> Scene fails { Problem } {
                        dir: "", ledger: Ledger { path: "" } }
     let a = Agent { st, config_path: "~/Library/Application Support/bloodcirculation/config.toml",
                     journal: Journal { path: "" }, automatic: true, sys: SystemInfo { accessibility: true, login: "disabled" } }
+    let apps: Vec<SetupApp> = []
+    for c in a.st.session.state.clients { include_app(mut apps, c.bundle, c.frame, true) }
+    include_app(mut apps, "com.apple.calculator", rect(0, 0, 216, 275), true)
+    a.setup = Setup { plan: a.st.session.suggest(apps), ready: true }
+    a.journal.recent = ["{\"kind\":\"start\",\"t\":1000}", "{\"kind\":\"snapshot\",\"t\":2000,\"arrangement\":{\"windows\":[{},{},{},{}],\"displays\":[{}]}}"]
     Scene { state: a.view(), pane: pane.clone(), output: output.clone() }
 }
 

@@ -116,6 +116,7 @@ pub fn Agent.control(mut a: Agent, line: str) -> str needs { Files, Bridge } fai
             if a.st.backend.live { a.sys = SystemInfo.read()? }
             a.ready(true)?
             if !a.automatic { fail problem(a.last_error ?? "unable to resume") }
+            if a.setup.pending { a.complete_setup()? }
             return "resume queued"
         }
         "wrong" => {

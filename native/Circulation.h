@@ -64,3 +64,6 @@ void BCRecordKey(unsigned short code, unsigned mask);
 void BCPreview(BCDict frame);
 void BCScrub(BCDict note);
 void BCSuspendHotkeys(BOOL suspend);
+BOOL BCPracticing(void);
+BOOL BCPracticeKey(unsigned short code, unsigned mask);
+void BCEndPractice(void);

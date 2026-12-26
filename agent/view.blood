@@ -34,6 +34,7 @@ pub struct WorkspaceItem {
 
 @derive(std.Json)
 pub struct Presentation {
+    pub setup: Setup
     pub status: Status
     pub agent: AgentSettings
     pub prefs: Settings
@@ -68,7 +69,7 @@ pub fn Agent.view(a: Agent) -> Presentation {
     let s = a.st.session
     let cfg = s.config
     let out = Presentation {
-        status: a.status(), agent: a.settings(), prefs: cfg.settings.clone(), labs: cfg.labs.clone(),
+        setup: a.setup.clone(), status: a.status(), agent: a.settings(), prefs: cfg.settings.clone(), labs: cfg.labs.clone(),
         config_path: a.config_path.clone(), config_ok: a.config_ok, config_stamp: a.config_time,
         outer: cfg.outer ?? 0, modifier: cfg.shortcuts.base() ?? 1, keep_visible: cfg.shortcuts.option_click_keep_visible ?? true,
         shortcuts: cfg.shortcuts.clone(), bindings: cfg.plan() ?? [], rules: cfg.rules.clone(),

@@ -1,0 +1,62 @@
+namespace bloodcirculation
+
+// The bundle table and category ordering follow Spaceman 0.3.11's MIT
+// onboarding plan. This classifier deliberately has no window titles.
+priv fn known_role(bundle: str) -> u64 {
+    let key = std.text.ascii_lower_str(bundle)
+    if key.starts_with("com.jetbrains.") { return 1 }
+    match key {
+        "com.apple.safari" | "com.apple.safaritechnologypreview" | "com.google.chrome" |
+        "com.google.chrome.canary" | "com.brave.browser" | "org.mozilla.firefox" |
+        "org.mozilla.firefoxdeveloperedition" | "company.thebrowser.browser" | "company.thebrowser.dia" |
+        "com.microsoft.edgemac" | "com.vivaldi.vivaldi" | "com.operasoftware.opera" |
+        "com.kagi.kagimacos" | "com.duckduckgo.macos.browser" | "app.zen-browser.zen" |
+        "net.imput.helium" => 0
+        "com.apple.terminal" | "com.googlecode.iterm2" | "com.mitchellh.ghostty" |
+        "dev.warp.warp-stable" | "net.kovidgoyal.kitty" | "org.alacritty" |
+        "com.github.wez.wezterm" | "com.microsoft.vscode" | "com.microsoft.vscodeinsiders" |
+        "com.todesktop.230313mzl4w4u92" | "dev.zed.zed" | "com.apple.dt.xcode" |
+        "com.sublimetext.4" | "com.panic.nova" | "ai.opencode.desktop" |
+        "ai.opencode.desktop.beta" | "com.github.githubclient" | "com.docker.docker" => 1
+        "com.tinyspeck.slackmacgap" | "com.hnc.discord" | "com.apple.mobilesms" |
+        "com.apple.mail" | "com.apple.facetime" | "ru.keepcoder.telegram" |
+        "net.whatsapp.whatsapp" | "org.whispersystems.signal-desktop" | "us.zoom.xos" |
+        "com.microsoft.teams2" | "com.microsoft.outlook" | "com.readdle.smartemail-mac" |
+        "com.superhuman.electron" | "com.mimestream.mimestream" => 2
+        "com.apple.notes" | "com.apple.textedit" | "com.apple.preview" |
+        "com.apple.finder" | "com.apple.ical" | "com.apple.reminders" |
+        "com.apple.iwork.pages" | "com.apple.iwork.numbers" | "com.apple.iwork.keynote" |
+        "com.microsoft.word" | "com.microsoft.excel" | "com.microsoft.powerpoint" |
+        "md.obsidian" | "notion.id" | "com.linear" |
+        "com.figma.desktop" | "com.bohemiancoding.sketch3" | "net.shinyfrog.bear" |
+        "com.culturedcode.thingsmac" => 3
+        "com.spotify.client" | "com.apple.music" | "com.apple.tv" |
+        "com.apple.podcasts" | "com.apple.photos" | "com.apple.quicktimeplayerx" |
+        "org.videolan.vlc" | "com.colliderli.iina" => 4
+        _ => 5
+    }
+}
+
+pub fn setup_role(bundle: str, category: str) -> u64 {
+    let role = known_role(bundle)
+    if role < 5 { return role }
+    let kind = if category.starts_with("public.app-category.") { category[20..].clone() } else { category.clone() }
+    match kind {
+        "developer-tools" => 1
+        "social-networking" | "business" => 2
+        "productivity" | "graphics-design" | "photography" | "reference" | "education" |
+        "finance" | "news" | "medical" | "lifestyle" => 3
+        "music" | "video" | "entertainment" | "sports" => 4
+        _ => if kind.ends_with("games") { 4 } else { 5 }
+    }
+}
+
+pub struct SetupApp {
+    pub bundle: str
+    pub count: u64 = 0
+    pub small: bool = true
+    pub category: str = ""
+}
+pub fn SetupApp.prefers_float(app: SetupApp) -> bool {
+    default_floats(app.bundle) || app.count == 0 || (app.small && known_role(app.bundle) == 5)
+}
