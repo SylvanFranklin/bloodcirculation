@@ -1,0 +1,55 @@
+namespace bloodcirculation
+
+// Each worker thread owns its reply until take(). The adapter is loaded
+// relative to the real executable, only for calls requiring macOS frameworks.
+pub extern service Bridge {
+    fn submit(op: [u8], data: [u8]) -> i64 = "bc_submit"
+    fn take(mut data: [u8]) -> i32 = "bc_take"
+    fn agent() -> i32 = "bc_agent"
+    fn run(scene: [u8]) -> i32 = "bc_run"
+    fn signals() = "bc_signals"
+    fn interrupted() -> i32 = "bc_interrupted"
+    fn query(dir: [u8], command: [u8]) -> i64 = "bc_query"
+    fn listen(dir: [u8]) -> i32 = "bc_listen"
+    fn stop() = "bc_stop"
+    fn receive(timeout: i32) -> i64 = "bc_receive"
+    fn origin() -> i32 = "bc_origin"
+    fn answer(reply: [u8]) = "bc_answer"
+    fn clear() = "bc_clear"
+    fn pending() -> i32 = "bc_pending"
+}
+
+pub fn take_reply(n: i64) -> str needs { Bridge } fails { Problem } {
+    if n < 0 || n > 67108864 { fail problem("invalid response size") }
+    let data: Vec<u8> = Vec.filled(n.to_u64(), 0)
+    if Bridge.take(mut data) != 0 { fail problem("missing platform response") }
+    std.bytes.Bytes.from_vec(move data).into_str() catch {
+        std.Malformed { .. } => fail problem("response is not valid UTF-8")
+    }
+}
+
+pub fn native(op: str, payload: str) -> str needs { Bridge } fails { Problem } {
+    let n = Bridge.submit(op, payload)
+    if n < 0 { fail problem("native adapter unavailable, run make to build libCirculation.dylib") }
+    let text = take_reply(n)?
+    if text.starts_with("error\n") { fail problem(text[6..].clone()) }
+    text
+}
+
+pub fn request_at(dir: str, command: str) -> str needs { Bridge } fails { Problem } {
+    let n = Bridge.query(dir, command)
+    if n < 0 { fail problem("cannot reach the bloodcirculation agent at $dir/control.sock") }
+    let response = take_reply(n)?
+    if response.starts_with("ok\n") { return response[3..].trim() }
+    if response.starts_with("error\n") { fail problem(response[6..].trim()) }
+    fail problem("invalid control response")
+}
+
+test "native mailbox has no side effects without an agent" {
+    provide { Bridge } {
+        assert Bridge.pending() == 0
+        assert take_reply(Bridge.receive(0))? == ""
+        assert Bridge.origin() == 0
+        assert (try request_at("/nonexistent/path", "status")).is_err()
+    }
+}

@@ -1,0 +1,99 @@
+namespace bloodcirculation
+
+// Deep links carry navigation only. There is no mapping from their path,
+// query or fragment to an action, file path or settings edit.
+@derive(std.Json, Eq, std.Show)
+pub struct Destination {
+    pub pane: str = "general"
+    pub highlight: str = ""
+    pub unknown: bool = false
+}
+
+priv fn pane_name(key: str) -> bool {
+    match key {
+        "general" | "rules" | "shortcuts" | "labs" | "layout" | "workspaces" | "activity" => true
+        _ => false
+    }
+}
+
+priv fn feature(name: str) -> Destination {
+    let result = Destination { highlight: name.clone() }
+    match name {
+        "workspaces" | "rules" | "activity" | "shortcuts" => result = Destination { pane: name.clone() }
+        "displays" | "monitors" => result.pane = "workspaces"
+        "app-rules" => result = Destination { pane: "rules", highlight: "rules" }
+        "hotkeys" | "keybindings" => result.pane = "shortcuts"
+        "journal" | "doctor" => result.pane = "activity"
+        "gaps" | "max-width" | "single-window-height" | "layout" => result.pane = "layout"
+        "scrolling-strip" | "swipe-scrub" => result = Destination { pane: "labs", highlight: "swipe-scrub" }
+        "playground" => result.pane = "labs"
+        "workspace-hud" => result.highlight = "hud"
+        "automatic-tiling" => result.highlight = "tiling"
+        "update-channel" => result.highlight = "updates"
+        "launch-at-login" => result.highlight = "login"
+        "setup" | "onboarding" => result.highlight = "setup-tour"
+        "config" | "setup-tour" | "login" | "updates" | "hud" | "menu-bar-icon" | "mouse-follows-focus" |
+        "tiling" | "pause-on-builtin-display" => ()
+        _ => result.unknown = true
+    }
+    result
+}
+
+pub fn link_target(input: str) -> Destination fails { Problem } {
+    let text = input.trim()
+    if text.is_empty() || text.len() > 2048 { fail problem("invalid settings link length") }
+    for i in 0..text.len() {
+        if text.byte(i) < 32 || text.byte(i) == 127 { fail problem("invalid link characters") }
+    }
+    let full = text.contains("://")
+    if full {
+        let split = text.find("://") ?? 0
+        if !std.text.eq_ignore_ascii_case(text[0..split], "bloodcirculation") { fail problem("invalid URL scheme") }
+        text = text[split + 3..].clone()
+    } else if text.contains(":") { fail problem("invalid URL scheme") }
+    let end = std.num.min(text.find("#") ?? text.len(), text.find("?") ?? text.len())
+    while end > 0 && text.byte(end - 1) == '/' { end -= 1 }
+    if end == 0 { fail problem("empty link host") }
+    let pieces: Vec<str> = []
+    for part in text[0..end].clone().split("/") {
+        if part.is_empty() || part.len() > 64 || part.starts_with("-") || part.ends_with("-") {
+            fail problem("invalid settings link segment")
+        }
+        for i in 0..part.len() {
+            if !std.text.is_ascii_alnum(part.byte(i)) && part.byte(i) != '-' { fail problem("invalid settings link segment") }
+        }
+        pieces.push(std.text.ascii_lower_str(part))
+    }
+    if !full && pane_name(pieces[0]) && pieces[0] != "labs" { pieces.insert(0, "settings") ?? () }
+    let host = pieces[0].clone()
+    let primary = pieces.get(1) ?? ""
+    let secondary = pieces.get(2) ?? ""
+    if pieces.len() > 3 || ((host == "features" || host == "labs") && pieces.len() > 2) {
+        fail problem("too many link segments")
+    }
+    if host == "labs" || (host == "settings" && primary == "labs") {
+        let lab = if host == "labs" { primary.clone() } else { secondary.clone() }
+        return Destination { pane: "labs", highlight: if lab == "scrolling-strip" { "swipe-scrub" } else { lab } }
+    }
+    if host == "settings" {
+        if primary.is_empty() { return Destination {} }
+        if pane_name(primary) { return Destination { pane: primary, highlight: secondary } }
+        return Destination { highlight: secondary, unknown: true }
+    }
+    if host == "features" { return feature(primary) }
+    Destination { unknown: true }
+}
+
+test "settings URLs normalize harmless navigation and reject malformed segments" {
+    assert link_target("BLOODCIRCULATION://SETTINGS/Layout/gaps?set=ignored#rest")? ==
+           Destination { pane: "layout", highlight: "gaps" }
+    assert link_target("rules")?.pane == "rules"
+    assert link_target("features/monitors")?.pane == "workspaces"
+    assert link_target("labs/scrolling-strip")?.highlight == "swipe-scrub"
+    assert link_target("features/automatic-tiling")?.highlight == "tiling"
+    assert link_target("bloodcirculation://quit")?.unknown
+    for bad in ["file:///tmp", "bloodcirculation://", "labs/%20", "settings/../rules", "labs/a/b",
+                "settings//gaps", "-broken", "x\ny", "spaceman://rules"] {
+        assert (try link_target(bad)).is_err()
+    }
+}

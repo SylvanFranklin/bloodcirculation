@@ -6,7 +6,7 @@ Package {
     ffi: Ffi {
         symbols: ["bc_*"]
         macos: Link {
-            c_sources: ["platform/files.c"]
+            c_sources: ["platform/files.c", "platform/driver.c", "platform/control.c"]
             c_flags: ["-std=gnu11", "-Wall", "-Wextra"]
         }
     }
