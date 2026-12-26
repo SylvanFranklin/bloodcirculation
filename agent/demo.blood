@@ -1,0 +1,50 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct Scene {
+    pub state: Presentation
+    pub pane: str
+    pub output: str
+}
+
+// Real AppKit views can be inspected offscreen without connecting to AX,
+// a control socket, the user's configuration or their live windows.
+pub fn scene(pane: str, output: str) -> Scene fails { Problem } {
+    let screen = Screen {
+        display: Display { id: "laptop", name: "Built-in Retina Display", frame: rect(0, 32, 1512, 950), is_main: true }
+        bounds: rect(0, 0, 1512, 982), builtin: true
+    }
+    let cfg = parse_config("version = 1\n[labs]\nactivity = true\nfocus_border = true\n[settings.gaps]\nouter=10\ninner=8\n[[rules]]\nbundle_id='com.apple.Safari'\naction='route'\nworkspace=1\n[[rules]]\nbundle_id='com.apple.calculator'\naction='float'\n[[workspaces]]\nworkspace='M'\nlaunch='com.apple.Music'\n")?
+    let s = new_session(move cfg, [screen.clone()], 0)?
+    let ids = ["com.apple.Safari", "com.apple.finder", "com.apple.Terminal", "com.apple.dt.Xcode",
+               "com.apple.MobileSMS", "com.apple.mail", "com.apple.Notes", "com.apple.Music"]
+    let desks: Vec<u64> = [1, 1, 2, 2, 3, 3, 4, 23]
+    for i in 0..8 {
+        let n = i + 1
+        let id = desks[i]
+        let w = Window { app: App { pid: n.to_i32(), launched_at: 1 }, window_id: n.to_u32() }
+        s.state.model.workspace.slots.push(Slot { id: n, binding: bound(w) })
+        s.state.model.next_slot_id += 1
+        let frame = rect(140, 80, 800, 680)
+        s.state.clients.push(Client { slot: n, window: w, bundle: ids[i].clone(), desk: id, frame })
+        s.tile(id, n)
+        s.state.mru.push(n)
+    }
+    s.state.focus(1)
+    s.arrange()
+    for c in mut s.state.clients { if c.target.valid() { c.frame = c.target } }
+    let st = Station { session: s, backend: Desktop { scan: Survey { screens: [screen] } },
+                       dir: "", ledger: Ledger { path: "" } }
+    let a = Agent { st, config_path: "~/Library/Application Support/bloodcirculation/config.toml",
+                    journal: Journal { path: "" }, automatic: true, sys: SystemInfo { accessibility: true, login: "disabled" } }
+    Scene { state: a.view(), pane: pane.clone(), output: output.clone() }
+}
+
+pub fn run_scene(args: Vec<str>) needs { Bridge } fails { Problem } {
+    let pane = args.get(1) ?? "general"
+    let dest = args.get(2) ?? ""
+    if args[0] == "--render" && dest.is_empty() { fail usage("expected --render PANE OUTPUT.png") }
+    let input = if args[0] == "--test-host" { "{\"simulation\":${quoted(pane)}}" }
+                else { std.json.encode(scene(pane, dest)?) }
+    if Bridge.run(input) != 0 { fail problem("failed to open the AppKit host or render the requested scene") }
+}

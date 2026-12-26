@@ -40,7 +40,7 @@ pub fn Agent.tick(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Prob
     a.publish()
 }
 
-priv fn receive(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Problem } {
     let now = a.st.session.now
     let wake = if a.restoring { std.num.min(a.next_restore, a.next_check) }
                else if a.automatic { std.num.min(a.next_survey, a.next_check) } else { a.next_check }
@@ -59,6 +59,14 @@ priv fn receive(mut a: Agent) needs { Files, Bridge } fails { Problem } {
     if origin == 4 || origin == 7 {
         let g: Gesture = std.json.decode(line) catch { std.json.Bad { .. } => fail problem("invalid pointer event") }
         a.gesture(g)?
+        return
+    }
+    if origin == 6 {
+        let edit: Edit = std.json.decode(line) catch { std.json.Bad { .. } => fail problem("invalid settings event") }
+        if (try a.edit(edit)).is_err() {
+            a.dirty_ui = true
+            let _ = try native("notice", "Could not apply that change. Check for conflicts or invalid values.")
+        }
         return
     }
     if origin == 5 { a.system_event(line)?; return }
@@ -99,7 +107,11 @@ pub fn serve(dir: str, path: str, fixture: str) needs { std.sys.Fs, Bridge, File
 @export("bc_worker")
 pub fn worker() -> i32 {
     provide { std.sys.Host, Files, Bridge } {
-        let outcome = try { serve(support()?, config_path()?, "")? }
+        let outcome = try {
+            let simulation = native("simulation", "")?
+            if simulation.is_empty() { serve(support()?, config_path()?, "")? }
+            else { start_agent(simulation)? }
+        }
         if outcome is .Err(e) {
             std.sys.Stdio.eprintln(e.message)
             let _ = try native("failure", e.message)

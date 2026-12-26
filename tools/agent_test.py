@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Drive two processes through the production socket on an isolated desktop."""
+import argparse
 import json
 import os
 import signal
@@ -25,7 +26,7 @@ def wait_until(check, seconds=6):
     raise AssertionError("agent condition timed out")
 
 
-def integration(directory):
+def integration(directory, mode):
     env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(directory))
     env.pop("BLOODCIRCULATION_CONFIG", None)
     sock = directory / "control.sock"
@@ -47,7 +48,7 @@ def integration(directory):
 
     def start():
         nonlocal proc
-        proc = subprocess.Popen([BIN, "simulate", FIXTURE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        proc = subprocess.Popen([BIN, mode, FIXTURE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         wait_until(lambda: sock.is_socket() or proc.poll() is not None)
         assert proc.poll() is None, proc.communicate()
         assert query("status")["mode"] == "automatic"
@@ -137,5 +138,8 @@ def integration(directory):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--appkit", action="store_true", help="Run the worker on its production pthread under AppKit")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="bc-test-", dir="/tmp") as tmp:
-        integration(Path(tmp))
+        integration(Path(tmp), "--test-host" if args.appkit else "simulate")

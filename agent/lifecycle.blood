@@ -134,6 +134,7 @@ pub fn Agent.register(mut a: Agent) needs { Bridge } fails { Problem } {
 }
 
 pub fn Agent.disable(mut a: Agent) needs { Bridge } {
+    a.clear_preview()
     a.automatic = false
     a.dirty_ui = true
     a.mode_changed = true

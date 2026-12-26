@@ -64,7 +64,7 @@ __attribute__((weak, noinline)) int32_t bc_worker(void) { return 125; }
 
 int32_t bc_run(const uint8_t *scene, size_t n) {
     pthread_once(&loaded, load_adapter);
-    if (!app_main || n > 4096 || (n && memchr(scene, 0, n))) return -1;
+    if (!app_main || n > 4194304 || (n && memchr(scene, 0, n))) return -1;
     char *name = n ? strndup((const char *)scene, n) : strdup("");
     if (!name) return -1;
     BCCallbacks callbacks = { bc_post, bc_pending, bc_worker };

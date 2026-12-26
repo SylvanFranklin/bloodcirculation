@@ -45,6 +45,10 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
         "displays" | "snapshot" | "watch" | "watch-window" | "run" | "retile" | "hud" => return live_cli(args)?
         _ => ()
     }
+    if cmd == "--render" || cmd == "--playground" || cmd == "--test-host" {
+        run_scene(args)?
+        return ""
+    }
     if (Bridge.agent() != 0 && cmd.is_empty()) || cmd == "agent" {
         start_agent("")?
         return ""

@@ -1,0 +1,139 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct Edit {
+    pub group: str
+    pub args: Vec<str> = []
+    pub index: u64 = 0
+    pub order: Vec<Address> = []
+    pub rule: Option<Rule> = .None
+}
+
+priv fn binding_path(raw: str) -> str { "shortcuts.bindings.${quoted(raw)}" }
+
+priv fn edit_shortcuts(mut d: Document, args: Vec<str>) fails { Problem } {
+    let kind = args.get(0) ?? ""
+    if kind == "reset" {
+        for key in ["bindings", "modifier", "defaults"] { set_path(mut d, "shortcuts.$key", "")? }
+        return
+    }
+    let value = args.get(1) ?? ""
+    if kind == "modifier" {
+        set_path(mut d, "shortcuts.modifier", quoted(value))?
+        return
+    }
+    if kind == "option_click_keep_visible" || kind == "defaults" {
+        if value != "true" && value != "false" { fail problem("expected a boolean") }
+        set_path(mut d, "shortcuts.$kind", value)?
+        return
+    }
+    if kind == "bind" && args.len() == 4 {
+        let prior = chord(value)?
+        let new = args[2].clone()
+        let command = args[3].clone()
+        let _ = parse_action(command, true)?
+        let key = value.clone()
+        for current in d.config.shortcuts.bindings.keys_view() {
+            if chord(current)? == prior { key = current.clone(); break }
+        }
+        if new.is_empty() {
+            set_path(mut d, binding_path(key), quoted("none"))?
+            return
+        }
+        let next = chord(new)?
+        if prior == next { return }
+        let target = new.clone()
+        for shortcut in d.config.plan()? {
+            if shortcut.chord == next && shortcut.command != "none" { fail problem("Shortcut is already in use") }
+        }
+        for name in d.config.shortcuts.bindings.keys_view() {
+            if chord(name)? == next { target = name.clone(); break }
+        }
+        set_path(mut d, binding_path(key), quoted("none"))?
+        set_path(mut d, binding_path(target), quoted(command))?
+        return
+    }
+    fail problem("invalid shortcut edit")
+}
+
+priv fn replace_rule(mut d: Document, edit: Edit) fails { Problem } {
+    let .Some(r) = edit.rule else { fail problem("missing rule") }
+    r.validate()?
+    let total = d.config.rules.len()
+    let pos = edit.index
+    if pos > total { fail problem("unknown rule") }
+    if pos != 0 {
+        let _ = rules_action(mut d, ["remove", "$pos"], false)?
+        total -= 1
+    } else {
+        pos = total + 1
+        for existing in d.config.rules {
+            if existing.bundle_id == r.bundle_id && existing.title.is_none() && existing.title_contains.is_none() {
+                pos = existing.index
+                if r.title.is_none() && r.title_contains.is_none() {
+                    let _ = rules_action(mut d, ["remove", "$pos"], false)?
+                    total -= 1
+                }
+                break
+            }
+        }
+    }
+    d.source = insert_table(d.source, "rules", pos - 1, total, rule_body(r, "\n"), rule_body(r, ", "))?
+}
+
+pub fn Document.adjust(mut d: Document, e: Edit) fails { Problem } {
+    match e.group {
+        "config" => { let _ = config_action(mut d, e.args, false)? }
+        "shortcuts" => edit_shortcuts(mut d, e.args)?
+        "rules" => { let _ = rules_action(mut d, e.args, false)? }
+        "rule" => replace_rule(mut d, e)?
+        "workspaces" => { let _ = workspaces_action(mut d, e.args, false)? }
+        "order" => set_path(mut d, "settings.workspace_order", if e.order.is_empty() { "" } else { std.json.encode(e.order) })?
+        _ => fail problem("unknown preference")
+    }
+    let _ = parse_config(d.source)?
+}
+
+pub fn Agent.edit(mut a: Agent, e: Edit) needs { std.sys.Fs, Files, Bridge } fails { Problem } {
+    let d = open_document(a.config_path)?
+    let old = d.source.clone()
+    d.adjust(e)?
+    if d.source == old { return }
+    let check = parse_config(d.source)?
+    if a.automatic && a.st.backend.live && e.group == "shortcuts" {
+        let plan = check.plan()?
+        let _ = native("try-hotkeys", "{\"keys\":${std.json.encode(plan)}}")?
+    }
+    if (try d.commit(old)).is_err() {
+        if a.automatic && e.group == "shortcuts" { let _ = try a.register() }
+        fail problem("Settings changed on disk. Please retry.")
+    }
+    a.refresh_config()?
+}
+
+test "recording a shortcut moves a built-in and rejects conflicting bindings" {
+    let d = Document { path: "", exists: false, source: "version=1\n# layout remains\n[settings]\nhud=false\n", config: Config {} }
+    d.adjust(Edit { group: "shortcuts", args: ["bind", "alt+1", "ctrl+alt+p", "switch 1"] })?
+    d.config = parse_config(d.source)?
+    assert d.config.shortcuts.bindings.get("alt+1")? == "none"
+    assert d.config.shortcuts.bindings.get("ctrl+alt+p")? == "switch 1"
+    assert (try d.adjust(Edit { group: "shortcuts", args: ["bind", "ctrl+alt+p", "alt+2", "switch 1"] })).is_err()
+    d.adjust(Edit { group: "shortcuts", args: ["reset"] })?
+    assert !d.source.contains("bindings") && d.source.contains("# layout remains")
+}
+
+test "settings rule editor keeps first-match ordering and updates in place" {
+    let d = Document { path: "", exists: false, source: "version=1\n", config: Config {} }
+    let r = Rule { bundle_id: .Some("org.example.a"), action: "float" }
+    d.adjust(Edit { group: "rule", rule: .Some(r.clone()) })?
+    d.config = parse_config(d.source)?
+    r.action = "tile"
+    r.title_contains = .Some("editor")
+    d.adjust(Edit { group: "rule", rule: .Some(r.clone()) })?
+    d.config = parse_config(d.source)?
+    assert d.config.rules.len() == 2 && d.config.rules[0].action == "tile"
+    r.action = "pin"
+    d.adjust(Edit { group: "rule", index: 1, rule: .Some(r) })?
+    d.config = parse_config(d.source)?
+    assert d.config.rules[0].action == "pin" && d.config.rules[1].action == "float"
+}

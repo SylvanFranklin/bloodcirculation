@@ -17,6 +17,11 @@ static NSDictionary<NSString *, NSNumber *> *fixedKeys(void) {
     return map;
 }
 
+NSString *BCRecordedKey(unsigned short code) {
+    for (NSString *key in fixedKeys()) if (fixedKeys()[key].unsignedShortValue == code) return key;
+    return BCKeyName(code,NO);
+}
+
 static NSData *layoutData(void) {
     TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
     if (!src) return nil;
@@ -118,6 +123,7 @@ static OSStatus onHotKey(EventHandlerCallRef call, EventRef event, void *ctx) {
     return noErr;
 }
 
+static NSArray *saved;
 static void unbind(void) {
     for (NSValue *box in registrations) UnregisterEventHotKey(box.pointerValue);
     [registrations removeAllObjects];
@@ -156,15 +162,18 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
         BCMainSync(^{ plan = translated(BCParse(body)[@"keys"]); });
         return BCJSON(plan);
     }
-    if ([op isEqual:@"hotkeys"]) {
+    if ([op isEqual:@"hotkeys"] || [op isEqual:@"try-hotkeys"]) {
         if (BCScene || !BCPort.worker || !AXIsProcessTrusted()) return BCError(@"Cannot register shortcuts");
         __block BOOL ok;
         NSArray *keys = BCParse(body)[@"keys"];
         BCMainSync(^{
+            NSArray *previous = activeKeys;
             NSArray *plan = translated(keys);
             // Input-source changes without a usable replacement keep the old
             // registrations intact.
-            ok = plan.count ? bindKeys(plan) : activeKeys.count != 0;
+            ok = plan.count ? bindKeys(plan) : (activeKeys.count != 0 && ![op isEqual:@"try-hotkeys"]);
+            if (!ok && [op isEqual:@"try-hotkeys"] && previous && !activeKeys && !bindKeys(previous))
+                BCPost(BC_SYSTEM, @"hotkey-loss");
             if (ok) {
                 BCObserveStart();
                 BCEnablePointer();
@@ -174,6 +183,7 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
     }
     if ([op isEqual:@"disable"]) {
         BCMainSync(^{
+            saved = nil;
             unbind();
             BCDisablePointer();
             BCObserveStop();
@@ -184,7 +194,6 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
 }
 
 void BCSuspendHotkeys(BOOL suspend) {
-    static NSArray *saved;
     if (suspend) {
         if (!saved && activeKeys) { saved = activeKeys; unbind(); }
         BCReleaseCommandTab();
