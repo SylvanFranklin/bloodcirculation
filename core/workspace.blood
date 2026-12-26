@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 // Workspaces 1...10 are numeric, 11...36 are A...Z. Seven more banks
 // of ten IDs allow independent numbered workspaces on up to eight displays.

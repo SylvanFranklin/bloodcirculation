@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 @derive(Copy, std.Json, Eq)
 pub struct Gaps {

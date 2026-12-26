@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 pub const VERSION: str = "0.1.0"
 
@@ -20,7 +20,7 @@ pub fn command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Problem } {
     let .Some(cmd) = args.get_view(0) else { fail usage(help_text("")?) }
     let rest = args.slice(1, args.len())
     if cmd == "-h" || cmd == "--help" { return help_text("")? }
-    if cmd == "-V" || cmd == "--version" { return "ventricle $VERSION" }
+    if cmd == "-V" || cmd == "--version" { return "bloodcirculation $VERSION" }
     if cmd == "help" { return help_text(rest.get(0) ?? "")? }
     if rest.contains("--help") || rest.contains("-h") || (cmd == "ctl" && (rest.get(0) ?? "") == "help") {
         return help_text(cmd)?

@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 test "Spaceman observation and model wire format" {
     provide { std.sys.Host } {
@@ -38,6 +38,6 @@ test "CLI reads fixture and returns a transcript" {
         let json = command(["replay", "tests/fixtures/ghostty-tab-replacement.json"])?
         let decoded: Transcript = std.json.decode(json)?
         assert decoded.steps.len() == 2
-        assert command(["--help"])?.contains("Ventricle")
+        assert command(["--help"])?.contains("bloodcirculation")
     }
 }

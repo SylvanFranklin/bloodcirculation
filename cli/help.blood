@@ -1,15 +1,15 @@
-namespace ventricle
+namespace bloodcirculation
 
 // Command spellings and option descriptions adapted from Spaceman 0.3.11.
 pub fn help_text(cmd: str) -> str fails { Problem } {
     match cmd {
-        "" => r##"Ventricle 0.1.0 — macOS tiling window manager
+        "" => r##"bloodcirculation 0.1.0 — macOS tiling window manager
 
-Usage: ventricle <command> [args...]
+Usage: bloodcirculation <command> [args...]
 
 Options:
-  -h, --help                 Show help for ventricle or a subcommand
-  -V, --version              Print the ventricle version
+  -h, --help                 Show help for bloodcirculation or a subcommand
+  -V, --version              Print the bloodcirculation version
 
 Configuration:
   config <subcommand>        Inspect, validate, and edit config.toml atomically
@@ -18,8 +18,8 @@ Configuration:
   config-check <path>        Validate a config.toml file
 
 Live Agent Control:
-  ctl <command> [args...]    Send a command to the running Ventricle agent
-  open <url-or-target>       Open Settings to a ventricle:// deep link or pane
+  ctl <command> [args...]    Send a command to the running bloodcirculation agent
+  open <url-or-target>       Open Settings to a bloodcirculation:// deep link or pane
   displays                   List connected displays as JSON
   snapshot                   Capture a dry-run window observation as JSON
   hud                        Stream live workspace state in the terminal
@@ -32,27 +32,27 @@ Live Agent Control:
 Diagnostics & Testing:
   doctor [hours]             Summarize the arrangement journal
   replay <fixture.json>      Replay a recorded observation fixture
-  help [command]             Show help for ventricle or a command
+  help [command]             Show help for bloodcirculation or a command
 
 Environment:
-  VENTRICLE_CONFIG            Override the path to config.toml
-  VENTRICLE_APPLICATION_SUPPORT
+  BLOODCIRCULATION_CONFIG            Override the path to config.toml
+  BLOODCIRCULATION_APPLICATION_SUPPORT
                              Override the Application Support directory
 
-Run 'ventricle <command> --help' for command details."##
+Run 'bloodcirculation <command> --help' for command details."##
         "replay" => r##"Replay a recorded observation fixture through the reconciler.
 
 Usage:
-  ventricle replay <fixture.json>"##
-        "config" => r##"Inspect, validate, and edit Ventricle's config.toml atomically.
+  bloodcirculation replay <fixture.json>"##
+        "config" => r##"Inspect, validate, and edit bloodcirculation's config.toml atomically.
 
 Usage:
-  ventricle config path [--json]
-  ventricle config show [--json]
-  ventricle config get <key> [--json]
-  ventricle config set <key> <value> [--json]
-  ventricle config reset <key> [--json]
-  ventricle config check [path] [--json]
+  bloodcirculation config path [--json]
+  bloodcirculation config show [--json]
+  bloodcirculation config get <key> [--json]
+  bloodcirculation config set <key> <value> [--json]
+  bloodcirculation config reset <key> [--json]
+  bloodcirculation config check [path] [--json]
 
 Settings keys:
   hud             true | false      Show the Workspace HUD overlay (default: true)
@@ -89,22 +89,22 @@ Labs keys (experimental, off by default):
   labs.dim_inactive_displays  true | false  Subtle dark wash over inactive displays
 
 Notes:
-  - Respects VENTRICLE_CONFIG and VENTRICLE_APPLICATION_SUPPORT.
+  - Respects BLOODCIRCULATION_CONFIG and BLOODCIRCULATION_APPLICATION_SUPPORT.
   - Every write is validated against version-1 schema and replaced atomically.
   - 'reset' removes a key, and any table it empties, back to its default."##
-        "config-check" => r##"Validate a Ventricle configuration file.
+        "config-check" => r##"Validate a bloodcirculation configuration file.
 
 Usage:
-  ventricle config-check <config.toml>"##
+  bloodcirculation config-check <config.toml>"##
         "rules" => r##"Manage ordered, first-match window rules in config.toml.
 
 Usage:
-  ventricle rules list [--json]
-  ventricle rules add --app <bundle-id> (--workspace <ws> | --float | --pin | --tile | --ignore)
+  bloodcirculation rules list [--json]
+  bloodcirculation rules add --app <bundle-id> (--workspace <ws> | --float | --pin | --tile | --ignore)
                          [--title <title> | --title-contains <text>] [--windows first|all]
                          [--position <index>] [--json]
-  ventricle rules remove <index-or-bundle-id> [--json]
-  ventricle rules remove --app <bundle-id> [--json]
+  bloodcirculation rules remove <index-or-bundle-id> [--json]
+  bloodcirculation rules remove --app <bundle-id> [--json]
 
 Options for 'add':
   --app <bundle-id>          Match windows by macOS bundle identifier (alias: --bundle-id)
@@ -122,20 +122,20 @@ Options for 'add':
         "workspaces" => r##"Manage workspace monitor assignments and launch apps in config.toml.
 
 Usage:
-  ventricle workspaces list [--json]
-  ventricle workspaces assign <ws> <main|secondary|display-name-or-uuid> [--json]
-  ventricle workspaces launch <ws> (<bundle-id> | --clear) [--json]
-  ventricle workspaces clear <ws> [--json]
+  bloodcirculation workspaces list [--json]
+  bloodcirculation workspaces assign <ws> <main|secondary|display-name-or-uuid> [--json]
+  bloodcirculation workspaces launch <ws> (<bundle-id> | --clear) [--json]
+  bloodcirculation workspaces clear <ws> [--json]
 
 Notes:
   - Workspaces 1-5 default to 'main'; workspaces 6-10 default to 'secondary'.
   - Named workspaces A-Z are opt-in and default to 'main'.
   - 'launch' opens <bundle-id> when switching to <ws> if the app has no open windows.
-  - Use 'ventricle displays' to inspect display names and UUIDs."##
-        "ctl" => r##"Send a live control command to the running Ventricle agent over control.sock.
+  - Use 'bloodcirculation displays' to inspect display names and UUIDs."##
+        "ctl" => r##"Send a live control command to the running bloodcirculation agent over control.sock.
 
 Usage:
-  ventricle ctl <command> [args...]
+  bloodcirculation ctl <command> [args...]
 
 Inspect:
   status                     Print agent status JSON
@@ -179,63 +179,63 @@ Agent & UI:
   pause | resume             Pause (and restore windows) or resume tiling
   restore-command-tab        Turn native Command+Tab back on (works with no agent running)
   wrong                      Record an anomaly marker in the arrangement journal
-  open <url-or-target>       Open Settings on a ventricle:// link, pane, feature, or Lab
-  open-settings              Open the Ventricle Settings window
+  open <url-or-target>       Open Settings on a bloodcirculation:// link, pane, feature, or Lab
+  open-settings              Open the bloodcirculation Settings window
   open-accessibility         Open Accessibility onboarding / System Settings
-  check-for-updates          Check for Ventricle updates
+  check-for-updates          Check for bloodcirculation updates
   toggle-launch-at-login     Toggle Launch at Login registration
   restart | quit             Restore parked windows and exit the agent (does not relaunch)"##
-        "open" => r##"Open Ventricle Settings on a specific pane, feature, or Lab via control.sock.
+        "open" => r##"Open bloodcirculation Settings on a specific pane, feature, or Lab via control.sock.
 
 Usage:
-  ventricle open <url-or-target>
+  bloodcirculation open <url-or-target>
 
 Examples:
-  ventricle open ventricle://settings/workspaces
-  ventricle open ventricle://labs/swipe-scrub
-  ventricle open ventricle://features/gaps
-  ventricle open rules
+  bloodcirculation open bloodcirculation://settings/workspaces
+  bloodcirculation open bloodcirculation://labs/swipe-scrub
+  bloodcirculation open bloodcirculation://features/gaps
+  bloodcirculation open rules
 
 Notes:
   - Deep links only open Settings and highlight a target; they never mutate config.toml."##
         "displays" => r##"List connected displays and their IDs, names, and frames as JSON.
 
 Usage:
-  ventricle displays"##
+  bloodcirculation displays"##
         "snapshot" => r##"Capture a dry-run window observation and reconciliation as JSON.
 
 Usage:
-  ventricle snapshot"##
+  bloodcirculation snapshot"##
         "hud" => r##"Render a live terminal HUD of displays, workspaces, and tiles.
 
 Usage:
-  ventricle hud"##
+  bloodcirculation hud"##
         "retile" => r##"Run one observation and reconciliation cycle.
 
 Usage:
-  ventricle retile [--apply]
+  bloodcirculation retile [--apply]
 
 Options:
   --apply    Apply computed frames to live windows (dry-run by default)"##
         "watch" => r##"Run N observation and reconciliation cycles.
 
 Usage:
-  ventricle watch <cycles> [--apply]"##
+  bloodcirculation watch <cycles> [--apply]"##
         "watch-window" => r##"Run N cycles scoped to a single window ID.
 
 Usage:
-  ventricle watch-window <window-id> <cycles> [--apply]"##
+  bloodcirculation watch-window <window-id> <cycles> [--apply]"##
         "run" => r##"Run the persistent reconciliation loop in the foreground.
 
 Usage:
-  ventricle run [--apply]"##
+  bloodcirculation run [--apply]"##
         "doctor" => r##"Summarize the arrangement journal written by the running agent.
 
 Usage:
-  ventricle doctor [hours]
+  bloodcirculation doctor [hours]
 
 Arguments:
   [hours]    Optional lookback window in hours (positive integer)"##
-        _ => fail usage("unknown command: $cmd\nRun ventricle --help for usage.")
+        _ => fail usage("unknown command: $cmd\nRun bloodcirculation --help for usage.")
     }
 }

@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 pub struct Config {
     pub settings: Settings = Settings {}

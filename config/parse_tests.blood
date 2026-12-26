@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 test "annotated config, ordered route rules and built-in dispositions" {
     provide { std.sys.Host } {

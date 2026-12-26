@@ -1,6 +1,6 @@
 Package {
-    name: "ventricle"
+    name: "bloodcirculation"
     version: "0.1.0"
-    entry: "ventricle.main"
+    entry: "bloodcirculation.main"
     deps: [Dep { name: "toml", source: .Blood }]
 }

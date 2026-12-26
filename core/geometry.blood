@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 // All geometry uses WindowServer points, with positive y pointing down.
 // Arithmetic is widened from the 32-bit values on the platform boundary.

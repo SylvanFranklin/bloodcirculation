@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 GHOSTTY = ROOT / 'tests/fixtures/ghostty-tab-replacement.json'
-PORT = ROOT / 'build/ventricle'
+PORT = ROOT / 'build/bloodcirculation'
 
 
 def frame(x=0, y=0, w=1417, h=913):

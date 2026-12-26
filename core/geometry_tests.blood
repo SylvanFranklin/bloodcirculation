@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 test "odd gaps, capped dimensions and narrow displays" {
     let s = Spacing { inner: 7, left: 30, right: 10, single_window_max_width: 400 }

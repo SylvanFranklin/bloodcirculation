@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 @derive(std.Json)
 pub struct Shortcuts {

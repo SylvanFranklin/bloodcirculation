@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 test "shortcut aliases and precedence" {
     assert chord("Option + Shift + Delete")? == chord("shift+alt+backspace")?

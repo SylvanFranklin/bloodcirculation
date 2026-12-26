@@ -6,7 +6,7 @@
 *.exp
 *.o
 *.obj
-/ventricle
+/bloodcirculation
 /build/
 .DS_Store
 *.dSYM/

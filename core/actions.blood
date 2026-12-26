@@ -1,4 +1,4 @@
-namespace ventricle
+namespace bloodcirculation
 
 // Use the same grammar for configuration, control socket and interactive input.
 // A shortcut may only select window and layout commands, never agent lifecycle operations.
