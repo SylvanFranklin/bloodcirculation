@@ -1,0 +1,218 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct SystemInfo {
+    pub accessibility: bool = false
+    pub secure: bool = false
+    pub secure_pid: i32 = 0
+    pub secure_app: str = ""
+    pub other: str = ""
+    pub login: str = "unavailable"
+    pub option_symbols: bool = false
+    pub reduce_motion: bool = false
+}
+
+@derive(std.Json)
+pub struct Status {
+    pub active_workspaces: Vec<Address>
+    pub busy: bool
+    pub last_error: Option<str>
+    pub mode: str
+}
+
+@derive(std.Json)
+pub struct AgentSettings {
+    pub accessibility: bool
+    pub active_workspaces: Vec<Address>
+    pub automatic: bool
+    pub hud: bool
+    pub last_error: Option<str>
+    pub launch_at_login: str
+    pub update: str
+    pub update_version: Option<str> = .None
+    pub version: str
+}
+
+pub struct Agent {
+    pub st: Station
+    pub config_path: str
+    pub journal: Journal
+    pub sys: SystemInfo = SystemInfo {}
+    pub automatic: bool = false
+    pub manually_paused: bool = false
+    pub auto_paused: bool = false
+    pub restoring: bool = false
+    pub restored_once: bool = false
+    pub config_ok: bool = true
+    pub hotkeys: bool = false
+    pub dirty_ui: bool = true
+    pub mode_changed: bool = false
+    pub show_hud: bool = false
+    pub stopping: str = ""
+    pub exit_by: u64 = 0
+    pub finished: bool = false
+    pub last_error: Option<str> = .None
+    pub config_time: u64 = 0
+    pub next_survey: u64 = 0
+    pub next_check: u64 = 0
+    pub next_restore: u64 = 0
+    pub remember_at: u64 = 0
+    pub secure_at: u64 = 0
+    pub secure_logged: bool = false
+    pub update: str = "source-build"
+    pub sim_path: str = ""
+    pub sim_time: u64 = 0
+    pub ui_revision: u64 = 0
+    pub last_action: u64 = 0
+}
+
+pub fn SystemInfo.read() -> SystemInfo needs { Bridge } fails { Problem } {
+    let text = native("system", "")?
+    std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid system information") }
+}
+
+pub fn connected_screens() -> Vec<Screen> needs { Bridge } fails { Problem } {
+    let text = native("screens", "")?
+    std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid display information") }
+}
+
+pub fn Agent.status(a: Agent) -> Status {
+    let mode = if !a.stopping.is_empty() { if a.stopping == "restart" { "restarting" } else { "quitting" } }
+               else if a.restoring { "restoring" } else if a.automatic { "automatic" } else { "paused" }
+    Status { active_workspaces: a.st.session.state.active_list(), busy: a.restoring,
+             last_error: a.last_error.clone(), mode }
+}
+
+pub fn Agent.settings(a: Agent) -> AgentSettings {
+    AgentSettings { accessibility: a.sys.accessibility, active_workspaces: a.st.session.state.active_list(),
+                    automatic: a.automatic, hud: a.st.session.config.settings.hud, last_error: a.last_error.clone(),
+                    launch_at_login: a.sys.login.clone(), version: VERSION, update: a.update.clone() }
+}
+
+// Only fixed, title-free diagnostics enter the agent log. Detailed config
+// parse errors (which can include a title matcher) stay with the editing CLI.
+pub fn Agent.warn(mut a: Agent, diagnostic: str) needs { Files } {
+    if a.last_error == .Some(diagnostic.clone()) { return }
+    a.last_error = .Some(diagnostic.clone())
+    a.dirty_ui = true
+    let now = Files.millis(1)
+    let _ = Files.append("${a.st.dir}/agent.log", "$now $diagnostic\n", 524288)
+}
+
+pub fn Config.plan(c: Config) -> Vec<Shortcut> fails { Problem } {
+    let enabled: Vec<u64> = []
+    for id in 11..=LAST_LETTER { if c.enabled(id) { enabled.push(id) } }
+    c.shortcuts.plan(enabled, c.lab("scratchpad"))?
+}
+
+pub fn Agent.register(mut a: Agent) needs { Bridge } fails { Problem } {
+    let keys = a.st.session.config.plan()?
+    if a.st.backend.live {
+        let options = "{\"keys\":${std.json.encode(keys)},\"option_symbols\":${a.sys.option_symbols}}"
+        let _ = native("hotkeys", options)?
+    }
+    a.hotkeys = true
+}
+
+pub fn Agent.disable(mut a: Agent) needs { Bridge } {
+    a.automatic = false
+    a.dirty_ui = true
+    a.mode_changed = true
+    if a.st.backend.live { let _ = try native("disable", "") }
+    a.hotkeys = false
+    a.st.session.transient.pending_tab = .None
+    a.st.session.launch_id = 0
+}
+
+pub fn Agent.pause(mut a: Agent, manual: bool) needs { Bridge } {
+    if manual { a.manually_paused = true }
+    a.disable()
+    a.restoring = !a.st.ledger.entries.is_empty()
+    a.next_restore = 0
+    a.remember_at = 0
+}
+
+priv fn builtin_only(screens: [Screen]) -> bool {
+    if screens.len == 0 { return false }
+    for screen in screens { if !screen.builtin { return false } }
+    true
+}
+
+pub fn Agent.should_pause(a: Agent) -> bool {
+    a.st.session.config.settings.pause_on_builtin_display && builtin_only(a.st.backend.scan.screens)
+}
+
+pub fn Agent.ready(mut a: Agent, explicit: bool) needs { Bridge, Files } fails { Problem } {
+    if a.restoring { fail problem("windows are still being restored") }
+    if explicit { a.manually_paused = false }
+    if a.automatic || a.manually_paused || !a.stopping.is_empty() { return }
+    if !a.sys.accessibility {
+        a.warn("Accessibility permission required")
+        a.pause(false)
+        return
+    }
+    if !a.sys.other.is_empty() {
+        a.warn("Another window manager is active. Pause or quit it before enabling automatic tiling.")
+        a.pause(false)
+        return
+    }
+    if !explicit && a.should_pause() {
+        a.auto_paused = true
+        a.pause(false)
+        return
+    }
+    if (try a.register()).is_err() {
+        a.warn("Hotkeys unavailable")
+        a.pause(false)
+        a.manually_paused = true
+        return
+    }
+    if a.config_ok { a.last_error = .None }
+    a.automatic = true
+    a.auto_paused = false
+    a.st.defer_heal = a.st.session.now + 1500
+    a.next_survey = 0
+    a.dirty_ui = true
+    a.mode_changed = true
+}
+
+pub fn Agent.begin_exit(mut a: Agent, intent: str) needs { Bridge } {
+    if !a.stopping.is_empty() && intent != "quit" { return }
+    a.stopping = intent.clone()
+    a.exit_by = a.st.session.now + (if intent == "restart" { 45000 } else { 15000 })
+    a.pause(false)
+    if !a.restoring { a.finished = true }
+}
+
+pub fn Agent.restore_step(mut a: Agent) needs { Bridge, Files } {
+    let now = a.st.session.now
+    if !a.restoring || now < a.next_restore { return }
+    let reason = if a.stopping.is_empty() { "pause" } else { a.stopping.clone() }
+    let count = a.st.ledger.entries.len()
+    let failed = count
+    if !a.st.backend.live || a.sys.accessibility {
+        if (try a.st.backend.refresh(false)).is_ok() {
+            failed = a.st.recover(true) ?? count
+        }
+    }
+    if !a.restored_once || failed != count || failed == 0 {
+        a.journal.restoration(reason, count, failed)
+    }
+    a.restored_once = true
+    a.next_restore = now + 250
+    if failed == 0 {
+        a.restoring = false
+        a.dirty_ui = true
+        a.finished = !a.stopping.is_empty()
+    } else if !a.stopping.is_empty() && now >= a.exit_by {
+        if a.stopping == "restart" {
+            a.stopping = ""
+            a.restoring = false
+            a.warn("Restart cancelled. Some windows could not be restored.")
+            let _ = try a.ready(false)
+        } else {
+            a.warn("Restoration timed out. Saved frames will be retried next launch.")
+            a.finished = true
+        }
+    }
+}

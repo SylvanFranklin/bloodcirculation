@@ -1,0 +1,30 @@
+namespace bloodcirculation
+
+pub fn boot(dir: str, path: str, simulation: str) -> Agent needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+    let now = Files.millis(0)
+    let ledger = load_ledger(dir)?
+    let config: Option<Document> = try open_document(path)
+    let cfg = if config is .Some(doc) { doc.config.clone() } else { Config {} }
+    let live = simulation.is_empty()
+    let sys = if live { SystemInfo.read()? } else { SystemInfo { accessibility: true, login: "disabled" } }
+    let scan = if live { Survey { screens: connected_screens()?, complete: false } }
+               else { read_survey(read_text(simulation)?)? }
+    let session = new_session(move cfg, scan.screens, now)?
+    session.resume_workspace(dir, config.is_none())?
+    let backend = Desktop { live, scan }
+    let st = Station { session, ledger, backend, dir: dir.clone() }
+    let a = Agent { st, sys, config_path: path.clone(), journal: Journal { path: "$dir/journal.jsonl" },
+                    config_time: Files.mtime(path), sim_path: simulation.clone(),
+                    sim_time: if live { 0 } else { Files.mtime(simulation) }, config_ok: config.is_some() }
+    a.journal.start(a.st, std.os.current_pid().to_i32())
+    if a.st.ledger.salvaged > 0 { a.warn("Unreadable recovery records were quarantined.") }
+    if !a.config_ok { a.warn("Invalid config.toml. Loaded defaults for recovery.") }
+    // Before automatic adoption, recover unclaimed entries. A fresh
+    // observation could otherwise adopt an orphan in its parking position.
+    if !a.st.ledger.entries.is_empty() && a.sys.accessibility && a.sys.other.is_empty() {
+        a.st.backend.refresh(false)?
+        if a.st.recover(false)? > 0 { a.warn("Some windows are still awaiting recovery.") }
+    }
+    a.ready(false)?
+    a
+}

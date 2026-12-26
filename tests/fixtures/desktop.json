@@ -1,0 +1,153 @@
+{
+  "screens": [
+    {
+      "display": {
+        "id": "laptop",
+        "name": "Laptop",
+        "frame": {
+          "x": 0,
+          "y": 24,
+          "width": 1440,
+          "height": 900
+        },
+        "is_main": true
+      },
+      "builtin": true,
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 1440,
+        "height": 924
+      }
+    },
+    {
+      "display": {
+        "id": "panel",
+        "name": "Desk Display",
+        "frame": {
+          "x": -1920,
+          "y": 40,
+          "width": 1920,
+          "height": 1280
+        },
+        "is_main": false
+      },
+      "builtin": false,
+      "bounds": {
+        "x": -1920,
+        "y": 16,
+        "width": 1920,
+        "height": 1304
+      }
+    }
+  ],
+  "apps": [
+    {
+      "id": {
+        "pid": 11,
+        "launched_at": 1780000000000
+      },
+      "bundle": "org.example.Editor",
+      "focused": 101,
+      "windows": [
+        {
+          "id": {
+            "app": {
+              "pid": 11,
+              "launched_at": 1780000000000
+            },
+            "window_id": 101
+          },
+          "frame": {
+            "x": 100,
+            "y": 80,
+            "width": 620,
+            "height": 380
+          }
+        },
+        {
+          "id": {
+            "app": {
+              "pid": 11,
+              "launched_at": 1780000000000
+            },
+            "window_id": 104
+          },
+          "frame": {
+            "x": 400,
+            "y": 80,
+            "width": 620,
+            "height": 380
+          }
+        }
+      ]
+    },
+    {
+      "id": {
+        "pid": 12,
+        "launched_at": 1780000000000
+      },
+      "bundle": "org.example.Browser",
+      "focused": 102,
+      "windows": [
+        {
+          "id": {
+            "app": {
+              "pid": 12,
+              "launched_at": 1780000000000
+            },
+            "window_id": 102
+          },
+          "frame": {
+            "x": 120,
+            "y": 80,
+            "width": 620,
+            "height": 380
+          }
+        }
+      ]
+    },
+    {
+      "id": {
+        "pid": 13,
+        "launched_at": 1780000000000
+      },
+      "bundle": "org.example.Terminal",
+      "focused": 103,
+      "windows": [
+        {
+          "id": {
+            "app": {
+              "pid": 13,
+              "launched_at": 1780000000000
+            },
+            "window_id": 103
+          },
+          "frame": {
+            "x": -1200,
+            "y": 80,
+            "width": 620,
+            "height": 380
+          }
+        }
+      ]
+    }
+  ],
+  "frontmost": {
+    "pid": 11,
+    "launched_at": 1780000000000
+  },
+  "focused": {
+    "app": {
+      "pid": 11,
+      "launched_at": 1780000000000
+    },
+    "window_id": 101
+  },
+  "order": [
+    101,
+    102,
+    103,
+    104
+  ]
+}

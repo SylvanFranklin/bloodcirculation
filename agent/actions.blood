@@ -1,0 +1,129 @@
+namespace bloodcirculation
+
+pub fn Agent.open_pane(mut a: Agent, dest: Destination) needs { Bridge } fails { Problem } {
+    if a.st.backend.live { let _ = native("open", std.json.encode(dest))? }
+    a.dirty_ui = true
+}
+
+priv fn send_tab(mut a: Agent, action: Action) -> bool needs { Files, Bridge } fails { Problem } {
+    if !a.st.backend.live { return false }
+    let slot = a.st.session.state.focused
+    let .Some(win) = a.st.session.state.window(slot) else { fail problem("focused window is unavailable") }
+    let target = a.st.session.resolve(action.desk, a.st.session.state.display)
+    a.st.session.require_desk(target)?
+    if native("detach", std.json.encode(win))? != "detached" { return false }
+    // The menu item is asynchronous. Serialize rapid sends at this boundary
+    // so the next command cannot claim the first tab by mistake.
+    let until = Files.millis(0) + 800
+    let tab = Detach { source: win, target, follow: action.follow, until }
+    a.st.session.transient.pending_tab = .Some(tab)
+    while Files.millis(0) < until {
+        let _ = native("wait", "22")?
+        a.st.session.now = Files.millis(0)
+        a.cycle(true)?
+        if a.st.session.transient.pending_tab.is_none() {
+            if !action.follow && a.st.session.state.index(slot).is_some() {
+                a.st.session.choose(slot, false)
+                a.st.focus()?
+            }
+            return true
+        }
+    }
+    a.st.session.transient.pending_tab = .None
+    true
+}
+
+pub fn Agent.input(mut a: Agent, action: Action) needs { Files, Bridge } fails { Problem } {
+    if !a.automatic { fail problem("automatic tiling is paused") }
+    if !a.stopping.is_empty() { fail problem("agent is stopping") }
+    let id = a.st.session.state.active()
+    let v = action.verb.clone()
+    if v == "retile" {
+        a.st.accepted = Map.new()
+        a.cycle(true)?
+        return
+    }
+    if v == "move-tab" && send_tab(mut a, action)? { return }
+    let source = a.st.session.state.focused
+    let before = a.st.session.state.index(source)
+    let old = if before is .Some(i) { a.st.session.state.clients[i].desk } else { 0 }
+    a.st.perform(action)?
+    if v == "move" && before is .Some(i) && a.st.session.state.clients[i].desk != old &&
+         a.st.session.state.clients[i].moved {
+        let c = a.st.session.state.clients[i].clone()
+        let via = if c.rule.home != 0 { "rule" } else { "active" }
+        let elapsed = if a.st.session.now >= c.opened { a.st.session.now - c.opened } else { 0 }
+        if elapsed <= 120000 {
+            let fields = ",\"bundle_id\":${std.json.encode(c.bundle)},\"window\":${c.window.window_id},\"source\":\"$via\""
+            fields.push(",\"placed\":${std.json.encode(address(old))},\"moved_to\":${std.json.encode(address(c.desk))},\"after_ms\":$elapsed")
+            a.journal.line("wrong_placement", fields)
+        }
+    }
+    a.changed(id != a.st.session.state.active() || v == "switch" || v == "switch-target" || v == "move-workspace")
+    a.next_survey = a.st.session.now + 100
+    a.last_action = a.st.session.now
+}
+
+pub fn Agent.control(mut a: Agent, line: str) -> str needs { Files, Bridge } fails { Problem } {
+    let action = parse_action(line, false)?
+    let v = action.verb.clone()
+    match v {
+        "status" => return std.json.encode(a.status())
+        "settings" => return std.json.encode(a.settings())
+        "debug" => return std.json.encode(a.st.debug())
+        "open" | "open-settings" => {
+            let link = if v == "open" { action.arg.clone() } else { "settings" }
+            let dest = link_target(link)?
+            a.open_pane(dest)?
+            if v == "open-settings" { return "queued" }
+            let suffix = if dest.highlight.is_empty() { "" } else { "/${dest.highlight}" }
+            if dest.pane == "labs" { return "opened bloodcirculation://labs$suffix" }
+            if link.starts_with("features/") { return "opened bloodcirculation://$link" }
+            return "opened bloodcirculation://settings/${dest.pane}$suffix"
+        }
+        "open-accessibility" => {
+            if a.st.backend.live { let _ = native("accessibility", "")? }
+            return "queued"
+        }
+        "check-for-updates" => {
+            if a.st.backend.live { a.update = native("check-for-updates", "")? }
+            a.dirty_ui = true
+            return "queued"
+        }
+        "toggle-launch-at-login" => {
+            if a.st.backend.live { a.sys.login = native("toggle-login", "")? }
+            else { a.sys.login = if a.sys.login == "enabled" { "disabled" } else { "enabled" } }
+            a.dirty_ui = true
+            return "queued"
+        }
+        "restore-command-tab" => {
+            if a.st.backend.live { return native("restore-command-tab", "")? }
+            return "Native Command+Tab is enabled"
+        }
+        "quit" | "restart" => {
+            a.begin_exit(v)
+            Bridge.clear()
+            return "$v queued"
+        }
+        "pause" => {
+            if !a.automatic { return "already paused" }
+            a.pause(true)
+            Bridge.clear()
+            return "pause queued"
+        }
+        "resume" => {
+            if a.automatic { return "already automatic" }
+            if a.st.backend.live { a.sys = SystemInfo.read()? }
+            a.ready(true)?
+            if !a.automatic { fail problem(a.last_error ?? "unable to resume") }
+            return "resume queued"
+        }
+        "wrong" => {
+            a.journal.line("marked_wrong", "")
+            a.journal.record(a.st, true)
+            a.dirty_ui = true
+        }
+        _ => a.input(action)?
+    }
+    action.ack()
+}

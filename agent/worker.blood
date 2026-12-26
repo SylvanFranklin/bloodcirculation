@@ -1,0 +1,120 @@
+namespace bloodcirculation
+
+pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails { Problem } {
+    match line {
+        "hotkey-loss" => { a.pause(true); Bridge.clear(); a.warn("Hotkeys unavailable") }
+        "keymap" => {
+            if a.automatic && (try a.register()).is_err() {
+                a.pause(true)
+                a.warn("Hotkeys unavailable")
+            }
+        }
+        "tap-timeout" => a.journal.line("event_tap_disabled", ",\"reason\":\"timeout\"")
+        "tap-input" => a.journal.line("event_tap_disabled", ",\"reason\":\"user_input\"")
+        "secure-blocked" => a.journal.line("secure_input", ",\"state\":\"blocked\"")
+        "wake" | "display" => {
+            a.st.defer_heal = a.st.session.now + 2000
+            a.next_survey = 0
+            a.next_check = 0
+        }
+        "config" => a.next_check = 0
+        "quit" => a.begin_exit("quit")
+        _ => ()
+    }
+}
+
+pub fn Agent.publish(mut a: Agent) needs { Bridge } {
+    if !a.dirty_ui { return }
+    if a.st.backend.live { let _ = try native("state", std.json.encode(a.settings())) }
+    a.ui_revision = a.st.session.state.revision
+    a.mode_changed = false
+    a.dirty_ui = false
+    a.show_hud = false
+}
+
+pub fn Agent.tick(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+    let now = a.st.session.now
+    if now >= a.next_check { a.check_system()? }
+    if a.restoring { a.restore_step() }
+    else if a.automatic && now >= a.next_survey { a.cycle(false)? }
+    a.publish()
+}
+
+priv fn receive(mut a: Agent) needs { Files, Bridge } fails { Problem } {
+    let now = a.st.session.now
+    let wake = if a.restoring { std.num.min(a.next_restore, a.next_check) }
+               else if a.automatic { std.num.min(a.next_survey, a.next_check) } else { a.next_check }
+    let wait = if wake <= now { 0 } else { std.num.min(wake - now, 750).to_i32() }
+    let n = Bridge.receive(wait)
+    let origin = Bridge.origin()
+    let line = take_reply(n) catch {
+        Problem { .. } => { Bridge.answer("error\ninvalid UTF-8"); return }
+    }
+    a.st.session.now = Files.millis(0)
+    if origin == 0 { return }
+    if origin == 3 {
+        if a.automatic { a.next_survey = std.num.min(a.next_survey, a.st.session.now + 8) }
+        return
+    }
+    if origin == 5 { a.system_event(line)?; return }
+    if origin == 1 || origin == 2 {
+        let outcome = try a.control(line)
+        if outcome is .Ok(message) {
+            if origin == 1 { Bridge.answer("ok\n$message") }
+        } else if outcome is .Err(e) {
+            if origin == 1 { Bridge.answer("error\n${e.message}") }
+            else { a.warn("Command could not be applied") }
+        }
+    }
+}
+
+pub fn serve(dir: str, path: str, fixture: str) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+    secure_support(dir)?
+    if Bridge.listen(dir) != 0 { fail problem("agent already running or control socket unavailable under $dir") }
+    defer Bridge.stop()
+    Bridge.signals()
+    let a = boot(dir, path, fixture)?
+    while !a.finished {
+        a.st.session.now = Files.millis(0)
+        if (try a.tick()).is_err() {
+            // A failing worker must never leave tiling active. Keep the
+            // recovery loop and control socket available to the user.
+            a.warn("Worker interrupted. Restoring saved frames.")
+            if a.automatic { a.pause(true) }
+            a.restore_step()
+            a.publish()
+        }
+        if a.finished { break }
+        if (try receive(mut a)).is_err() { a.warn("Input event unavailable") }
+    }
+    a.disable()
+    a.journal.line("stop", "")
+}
+
+@export("bc_worker")
+pub fn worker() -> i32 {
+    provide { std.sys.Host, Files, Bridge } {
+        let outcome = try { serve(support()?, config_path()?, "")? }
+        if outcome is .Err(e) {
+            std.sys.Stdio.eprintln(e.message)
+            let _ = try native("failure", e.message)
+            return 1
+        }
+        0
+    }
+}
+
+pub fn start_agent(sim: str) needs { std.sys.Env, std.sys.Fs, Bridge, Files } fails { Problem } {
+    if sim.is_empty() {
+        let rc = Bridge.run("")
+        if rc < 0 { fail problem("AppKit adapter unavailable. Build the app with make.") }
+        if rc > 0 { fail problem("agent stopped with an error") }
+        return
+    }
+    // Separate simulation and live ledgers even when the user has a normal
+    // installation. An explicit support override is useful in integration tests.
+    let dir = support()?
+    if std.sys.Env.var("BLOODCIRCULATION_APPLICATION_SUPPORT").is_none() { dir = "$dir/Simulation" }
+    let path = std.sys.Env.var("BLOODCIRCULATION_CONFIG") ?? "$dir/config.toml"
+    serve(dir, path, sim)?
+}

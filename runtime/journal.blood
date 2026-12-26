@@ -1,0 +1,214 @@
+namespace bloodcirculation
+
+// These public wire types intentionally cannot contain AX titles, paths,
+// configuration match text, or untrusted controller input.
+@derive(std.Json, Eq)
+pub struct Arranged {
+    pub window: u32
+    pub pid: i32
+    pub bundle_id: str
+    @std.Json(omit_empty)
+    pub frame: Option<Rect> = .None
+    @std.Json(omit_empty)
+    pub owner: Option<Address> = .None
+    pub role: str
+    pub parked: bool = false
+}
+
+@derive(std.Json)
+pub struct Arrangement {
+    pub active: Vec<Address> = []
+    pub displays: Vec<Rect> = []
+    pub windows: Vec<Arranged> = []
+}
+
+@derive(std.Json)
+pub struct Change {
+    pub window: u32
+    @std.Json(omit_empty)
+    pub before: Option<Arranged> = .None
+    @std.Json(omit_empty)
+    pub after: Option<Arranged> = .None
+}
+
+@derive(std.Json)
+pub struct Anomaly {
+    pub kind: str
+    pub window: u32
+    pub bundle_id: str
+    pub workspace: Option<Address> = .None
+    pub frame: Option<Rect> = .None
+    pub expected: Option<Rect> = .None
+}
+
+pub struct Issue {
+    pub anomaly: Anomaly
+    pub since: u64
+    pub reported: bool = false
+}
+
+pub struct Journal {
+    pub path: str
+    pub last: Option<Arrangement> = .None
+    pub last_snapshot: u64 = 0
+    pub pending: Vec<Issue> = []
+    pub failures: u64 = 0
+    pub recent: Vec<str> = []
+}
+
+pub fn Journal.line(mut j: Journal, kind: str, fields: str) needs { Files } {
+    let t = Files.millis(1)
+    let line = "{\"t\":$t,\"kind\":${std.json.encode(kind)}$fields}\n"
+    if Files.append(j.path, line, 4194304) != 0 { j.failures += 1 }
+    if j.recent.len() >= 160 { let _ = j.recent.try_remove(0) }
+    j.recent.push(line)
+}
+
+pub fn Station.arrangement(st: Station) -> Arrangement {
+    let a = Arrangement { active: st.session.state.active_list() }
+    for screen in st.session.screens { a.displays.push(screen.display.frame) }
+    for c in st.session.state.clients {
+        let role = if c.mode == .Tile { "tiled" } else { "floating" }
+        let frame: Option<Rect> = if st.backend.scan.locate(c.window).is_some() { .Some(c.frame) } else { .None }
+        a.windows.push(Arranged { window: c.window.window_id, pid: c.window.app.pid, bundle_id: c.bundle.clone(),
+                                   frame, owner: .Some(address(c.desk)), role, parked: st.ledger.original(c.window).is_some() })
+    }
+    for app in st.backend.scan.apps {
+        if app.status != "complete" { continue }
+        for r in app.windows {
+            if r.suspended() || r.layer != 0 || st.session.state.physical(r.id).is_some() ||
+               !on_screen(st.session.screens, r.frame) { continue }
+            let ignored = st.session.config.disposition(app.bundle, r.title, r.resizable, false).ignored
+            a.windows.push(Arranged { window: r.id.window_id, pid: r.id.app.pid, bundle_id: app.bundle.clone(),
+                                       frame: .Some(r.frame), role: if ignored { "ignored" } else { "unowned" } })
+        }
+    }
+    a.windows.sort_by { x, y => std.Ord.cmp(x.window, y.window) }
+    a
+}
+
+priv fn material(a: Arranged, b: Arranged) -> bool {
+    if a.pid != b.pid || a.bundle_id != b.bundle_id || a.owner != b.owner ||
+        a.role != b.role || a.parked != b.parked { return true }
+    if a.frame is .Some(before) && b.frame is .Some(after) { return !before.near(after, 4) }
+    a.frame != b.frame
+}
+
+pub fn changes(old: Arrangement, new: Arrangement) -> Vec<Change> {
+    let out: Vec<Change> = []
+    let i: u64 = 0
+    let k: u64 = 0
+    while i < old.windows.len() || k < new.windows.len() {
+        if k == new.windows.len() || (i < old.windows.len() && old.windows[i].window < new.windows[k].window) {
+            out.push(Change { window: old.windows[i].window, before: .Some(old.windows[i].clone()) })
+            i += 1
+        } else if i == old.windows.len() || new.windows[k].window < old.windows[i].window {
+            out.push(Change { window: new.windows[k].window, after: .Some(new.windows[k].clone()) })
+            k += 1
+        } else {
+            if material(old.windows[i], new.windows[k]) {
+                out.push(Change { window: old.windows[i].window, before: .Some(old.windows[i].clone()),
+                                  after: .Some(new.windows[k].clone()) })
+            }
+            i += 1
+            k += 1
+        }
+    }
+    out
+}
+
+priv fn anomaly_for(st: Station, c: Client) -> str {
+    if c.exempt { return "parking_exempt" }
+    if c.suspended { return "" }
+    if st.backend.scan.gone(c.window) { return "missing" }
+    let shown = st.session.state.visible(c)
+    let parked = st.ledger.original(c.window).is_some()
+    let seen = on_screen(st.session.screens, c.frame)
+    if parked && seen { return "parked_visible" }
+    if !shown && seen { return "leaked" }
+    if shown && !seen { return "stranded" }
+    if shown && c.mode == .Tile && !st.session.state.desks[c.desk].fullscreen {
+        if (c.frame.x - c.target.x).abs() > 4 || (c.frame.y - c.target.y).abs() > 4 { return "misplaced" }
+        if c.frame.width > c.target.width + 4 || c.frame.height > c.target.height + 4 {
+            for peer in st.session.state.clients {
+                if peer.desk != c.desk || peer.slot == c.slot || peer.mode != .Tile || peer.suspended { continue }
+                let (w, h) = peer.frame.overlap(c.frame)
+                if w > 4 && h > 4 { return "constrained_overlap" }
+            }
+        }
+    }
+    ""
+}
+
+priv fn issues(st: Station, a: Arrangement) -> Vec<Anomaly> {
+    let result: Vec<Anomaly> = []
+    for c in st.session.state.clients {
+        let kind = anomaly_for(st, c)
+        if kind.is_empty() { continue }
+        result.push(Anomaly { kind, window: c.window.window_id, bundle_id: c.bundle.clone(),
+                              workspace: .Some(address(c.desk)), frame: .Some(c.frame), expected: .Some(c.target) })
+    }
+    for r in a.windows {
+        if r.role == "unowned" {
+            result.push(Anomaly { kind: "unadopted", window: r.window, bundle_id: r.bundle_id.clone(), frame: r.frame })
+        }
+    }
+    result
+}
+
+pub fn Journal.track(mut j: Journal, current: Vec<Anomaly>, now: u64) needs { Files } {
+    let pending: Vec<Issue> = []
+    for a in current {
+        let index = j.pending.find_index { p => p.anomaly.kind == a.kind && p.anomaly.window == a.window }
+        let started = now
+        let reported = false
+        if index is .Some(i) {
+            started = j.pending[i].since
+            reported = j.pending[i].reported
+            let _ = j.pending.try_remove(i)
+        }
+        if !reported && now >= started + 3000 {
+            reported = true
+            j.line("anomaly", ",\"state\":\"begin\",\"anomaly\":${std.json.encode(a)}")
+        }
+        pending.push(Issue { anomaly: a.clone(), since: started, reported })
+    }
+    let ended = j.pending.clone()
+    for p in ended {
+        if p.reported {
+            j.line("anomaly", ",\"state\":\"end\",\"anomaly\":${std.json.encode(p.anomaly)},\"duration_ms\":${now - p.since}")
+        }
+    }
+    j.pending = move pending
+}
+
+pub fn Journal.record(mut j: Journal, st: Station, force: bool) needs { Files } {
+    let current = st.arrangement()
+    let now = st.session.now
+    j.track(issues(st, current), now)
+    if force || j.last.is_none() || now >= j.last_snapshot + 900000 {
+        j.line("snapshot", ",\"arrangement\":${std.json.encode(current)}")
+        j.last_snapshot = now
+    } else if j.last is .Some(previous) {
+        let diff = changes(previous, current)
+        if diff.is_empty() && current.active == previous.active && current.displays == previous.displays { return }
+        let fields = ",\"changes\":${std.json.encode(diff)}"
+        if current.active != previous.active { fields.push(",\"active\":${std.json.encode(current.active)}") }
+        if current.displays != previous.displays { fields.push(",\"displays\":${std.json.encode(current.displays)}") }
+        j.line("diff", fields)
+    }
+    j.last = .Some(move current)
+}
+
+pub fn Journal.start(mut j: Journal, st: Station, pid: i32) needs { Files } {
+    let slots = st.session.state.clients.len()
+    let restored = slots != 0
+    let payload = ",\"version\":\"$VERSION\",\"pid\":$pid,\"restored_state\":$restored,\"slots\":$slots"
+    payload.push(",\"parked\":${st.ledger.entries.len()},\"remembered_apps\":${st.session.memory.apps.len()}")
+    j.line("start", payload)
+}
+
+pub fn Journal.restoration(mut j: Journal, reason: str, requested: u64, failed: u64) needs { Files } {
+    let name = std.json.encode(reason)
+    j.line("restore", ",\"reason\":$name,\"requested\":$requested,\"failed\":$failed")
+}

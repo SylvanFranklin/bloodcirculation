@@ -1,0 +1,143 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct DisplaySummary {
+    pub id: str
+    pub name: str
+    pub frame: Rect
+    pub workspace: Address
+    pub axis: str
+    pub fullscreen_layout: bool
+    pub layout: Vec<Rect> = []
+}
+
+@derive(std.Json)
+pub struct TileSummary {
+    pub workspace: Address
+    pub window: Window
+    pub frame: Rect
+}
+
+@derive(std.Json)
+pub struct FloatSummary {
+    pub workspace: Address
+    pub window: Window
+    pub parked_original_frame: Option<Rect>
+}
+
+@derive(std.Json)
+pub struct DebugState {
+    pub frontmost: Option<App>
+    pub focused: Option<Window>
+    pub active_workspaces: Vec<Address>
+    pub displays: Vec<DisplaySummary> = []
+    pub tiles: Vec<TileSummary> = []
+    pub floating: Vec<FloatSummary> = []
+    pub parking_exempt: Vec<Window> = []
+    pub targets: Map<str, Option<Window>> = Map.new()
+}
+
+pub fn State.active_list(s: State) -> Vec<Address> {
+    let list: Vec<Address> = []
+    for l in s.lanes { if l.active != 0 { list.push(address(l.active)) } }
+    list
+}
+
+pub fn State.window(s: State, slot: u64) -> Option<Window> {
+    if s.index(slot) is .Some(i) { return .Some(s.clients[i].window) }
+    .None
+}
+
+pub fn Session.summary(s: Session, id: u64) -> DisplaySummary {
+    let screen = s.monitor(id)
+    let display = s.screens[screen].display.clone()
+    let full = s.state.desks[id].fullscreen
+    let axis = if s.state.desks[id].tree.vertical() { "vertical" } else { "horizontal" }
+    let preview = rect(0, 0, 1500, 1100)
+    let out = DisplaySummary { id: display.id.clone(), name: display.name.clone(), frame: display.frame,
+                               workspace: address(id), axis, fullscreen_layout: full }
+    let tree = s.state.desks[id].tree.clone()
+    for c in s.state.clients {
+        if c.desk == id && c.suspended && c.mode == .Tile { let _ = tree.remove(c.slot, s.dwindle(), preview) }
+    }
+    for item in tree.frames(preview, Spacing {}, full) { out.layout.push(item.value) }
+    out
+}
+
+pub fn Station.debug(st: Station) -> DebugState {
+    let scan = st.backend.scan
+    let s = st.session
+    let state = DebugState { focused: scan.focused, frontmost: scan.frontmost, active_workspaces: s.state.active_list() }
+    for lane in s.state.lanes {
+        let id = lane.active
+        if id == 0 { continue }
+        state.displays.push(s.summary(id))
+        for p in s.projection(id) {
+            if s.state.index(p.key) is .Some(i) {
+                state.tiles.push(TileSummary { window: s.state.clients[i].window, workspace: address(id), frame: p.value })
+            }
+        }
+    }
+    for c in s.state.clients {
+        if c.mode == .Float || c.mode == .Pin {
+            state.floating.push(FloatSummary { window: c.window, workspace: address(c.desk),
+                                               parked_original_frame: st.ledger.original(c.window) })
+        }
+        if c.exempt { state.parking_exempt.push(c.window) }
+    }
+    for dir in ["left", "down", "up", "right"] {
+        let target = s.direction(s.state.active(), s.state.focused, dir, true)
+        state.targets.insert(dir.clone(), s.state.window(target.slot))
+    }
+    state
+}
+
+pub fn DebugState.terminal(info: DebugState) -> str {
+    let out = "\x1b[2J\x1b[Hbloodcirculation HUD  (Ctrl-C to close)\n\n"
+    for display in info.displays {
+        let f = display.frame
+        let name = label(display.workspace.id)
+        let layout = if display.fullscreen_layout { "Fullscreen Layout" } else { display.axis.clone() }
+        out.push("${display.name}  workspace $name  $layout  @ ${f.x},${f.y} ${f.width}x${f.height}\n")
+        for tile in info.tiles {
+            if tile.workspace != display.workspace || !f.contains_center(tile.frame) { continue }
+            let star = if info.focused == .Some(tile.window) { "*" } else { " " }
+            let r = tile.frame
+            out.push("  $star window ${tile.window.window_id} (pid ${tile.window.app.pid})  ${r.x},${r.y} ${r.width}x${r.height}\n")
+        }
+        out.push("\n")
+    }
+    out.push("Directional targets:\n")
+    for dir in ["left", "down", "up", "right"] {
+        let w = info.targets.get(dir) ?? .None
+        if w is .Some(t) { out.push("  $dir: window ${t.window_id} (pid ${t.app.pid})\n") }
+        else { out.push("  $dir: none\n") }
+    }
+    out
+}
+
+pub fn Action.ack(a: Action) -> str {
+    let id = label(a.desk)
+    match a.verb {
+        "switch-target" if !a.arg.is_empty() => "switch to ${a.arg[2..]} ${a.value} on workspace $id queued"
+        "switch" if is_step(a.arg) => "switch ${a.arg} queued"
+        "switch" | "switch-target" => "switch to workspace $id queued"
+        "move-workspace" => "move workspace to display queued"
+        "back-and-forth" => "workspace back-and-forth queued"
+        "move-app" => "move app to workspace $id queued"
+        "move" if is_step(a.arg) => if a.follow { "move ${a.arg} and follow queued" } else { "move ${a.arg} queued" }
+        "move" | "move-tab" => {
+            let what = if a.verb == "move-tab" { "move tab" } else { "move" }
+            let how = if a.follow { " and switch" } else { "" }
+            "$what$how to workspace $id queued"
+        }
+        "focus" if a.arg == "next" => "focus cycle queued"
+        "focus" if a.arg == "prev" => "reverse focus cycle queued"
+        "move-direction" => "directional move queued"
+        "fullscreen" => "fullscreen layout toggle queued"
+        "float" | "layout" | "pin" => "${a.verb} toggle queued"
+        "scratchpad" => "scratchpad ${a.arg} queued"
+        "wrong" => "marking the journal"
+        _ => "${a.verb} queued"
+    }
+}

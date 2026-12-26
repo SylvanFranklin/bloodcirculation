@@ -41,6 +41,14 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files, B
     if args.contains("--help") || args.contains("-h") || (cmd == "ctl" && (args.get(1) ?? "") == "help") {
         return command(args)?
     }
+    if (Bridge.agent() != 0 && cmd.is_empty()) || cmd == "agent" {
+        start_agent("")?
+        return ""
+    }
+    if cmd == "simulate" && args.len() == 2 {
+        start_agent(args[1])?
+        return ""
+    }
     if cmd == "ctl" || cmd == "open" {
         let line = std.text.join(args.slice(if cmd == "ctl" { 1 } else { 0 }, args.len()), " ")
         let a = parse_action(line, false)?

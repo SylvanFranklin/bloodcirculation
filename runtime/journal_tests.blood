@@ -1,0 +1,29 @@
+namespace bloodcirculation
+
+test "journal settles persistent anomalies and excludes private metadata" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-journal")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        scan.apps[0].windows[0].title = .Some("secret example")
+        let st = simulated(dir, move scan, Config {})?
+        st.present(false)?
+        let j = Journal { path: "$dir/journal.jsonl" }
+        j.start(st, 7)
+        j.record(st, false)
+        j.record(st, false)
+        assert j.recent.len() == 2
+        st.command("move 2")?
+        j.record(st, false)
+        assert j.recent.len() == 3 && j.recent[2].contains("\"changes\"")
+        let sample: Vec<Anomaly> = [Anomaly { kind: "leaked", window: 101, bundle_id: "example.a" }]
+        j.track(sample, 2000)
+        j.track(sample, 4999)
+        assert j.recent.len() == 3
+        j.track(sample, 5000)
+        j.track([], 5500)
+        assert j.recent.len() == 5 && j.recent[4].contains("\"duration_ms\":3500")
+        assert !read_text(j.path)?.contains("secret example")
+    }
+}

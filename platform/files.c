@@ -127,7 +127,7 @@ int32_t bc_append(const uint8_t *name, size_t n, const uint8_t *line, size_t len
     if (!path_from(name, n, path)) return EINVAL;
     struct stat st;
     if (limit && !lstat(path, &st) && S_ISREG(st.st_mode) && (uint64_t)st.st_size >= limit) {
-        if (snprintf(prev, sizeof prev, "%s.prev", path) >= (int)sizeof prev) return ENAMETOOLONG;
+        if (snprintf(prev, sizeof prev, "%s.1", path) >= (int)sizeof prev) return ENAMETOOLONG;
         if (rename(path, prev)) return errno;
     }
     int fd = open(path, O_CREAT | O_WRONLY | O_APPEND | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK, 0600);

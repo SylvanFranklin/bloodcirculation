@@ -1,0 +1,33 @@
+namespace bloodcirculation
+
+test "agent resumes after recovery and invalid hot reload retains the prior settings" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-agent")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let config = "$dir/config.toml"
+        let fixture = "$dir/sample.json"
+        save_state(config, "version=1\n[settings]\nhud=false")?
+        save_state(fixture, std.json.encode(desktop()))?
+        let a = boot(dir, config, fixture)?
+        a.cycle(true)?
+        assert a.automatic && !a.settings().hud && a.st.session.state.clients.len() == 2
+        a.st.command("switch 2")?
+        a.pause(true)
+        assert a.status().mode == "restoring"
+        a.restore_step()
+        assert a.status().mode == "paused" && a.st.ledger.entries.is_empty()
+        save_state(config, "invalid ^")?
+        a.check_system()?
+        assert !a.config_ok && !a.settings().hud
+        save_state(config, "version = 1\n[settings]\nhud = true")?
+        a.check_system()?
+        assert a.config_ok && a.settings().hud && !a.automatic
+        a.ready(true)?
+        a.cycle(true)?
+        assert a.status().mode == "automatic"
+        a.begin_exit("quit")
+        a.restore_step()
+        assert a.finished
+    }
+}

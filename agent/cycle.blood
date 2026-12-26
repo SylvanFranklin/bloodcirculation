@@ -1,0 +1,131 @@
+namespace bloodcirculation
+
+pub fn Agent.refresh_config(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+    let stamp = Files.mtime(a.config_path)
+    if a.config_time == stamp { return }
+    a.config_time = stamp
+    let .Ok(doc) = try open_document(a.config_path) else {
+        a.config_ok = false
+        a.warn("Invalid config.toml. Keeping the last valid settings.")
+        return
+    }
+    a.config_ok = true
+    a.last_error = .None
+    let before = a.should_pause()
+    for id in 1..=LAST_LETTER {
+        if a.st.session.config.monitor(id) != doc.config.monitor(id) { a.st.session.state.desks[id].monitor = "" }
+        if !doc.config.enabled(id) && !a.st.session.state.occupied(id) {
+            let held = a.st.session.state.clients.find_index { c => c.desk == id }
+            if held.is_none() { a.st.session.state.desks[id].enabled = false }
+        }
+    }
+    a.st.session.config = doc.config.clone()
+    if !a.st.session.config.lab("scratchpad") { a.st.session.release_scratchpad()? }
+    a.st.session.set_screens(a.st.backend.scan.screens)?
+    a.st.session.touch()
+    a.st.session.arrange()
+    a.st.accepted = Map.new()
+    a.next_survey = 0
+    a.dirty_ui = true
+    if a.should_pause() && !before {
+        a.auto_paused = true
+        a.pause(false)
+    } else if a.auto_paused && !a.should_pause() && !a.restoring { a.ready(false)? }
+    else if a.automatic && (try a.register()).is_err() {
+        a.warn("Hotkeys unavailable")
+        a.pause(false)
+        a.manually_paused = true
+    }
+}
+
+pub fn Agent.note_input(mut a: Agent) needs { Files } {
+    let now = a.st.session.now
+    if a.sys.secure {
+        if a.secure_at == 0 { a.secure_at = now }
+        if !a.secure_logged && now >= a.secure_at + 1500 {
+            let app = std.json.encode(a.sys.secure_app)
+            a.journal.line("secure_input", ",\"state\":\"begin\",\"pid\":${a.sys.secure_pid},\"app\":$app")
+            a.secure_logged = true
+            a.dirty_ui = true
+        }
+    } else {
+        if a.secure_logged {
+            a.journal.line("secure_input", ",\"state\":\"end\",\"duration_ms\":${now - a.secure_at}")
+            a.dirty_ui = true
+        }
+        a.secure_logged = false
+        a.secure_at = 0
+    }
+}
+
+pub fn Agent.check_system(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+    a.next_check = a.st.session.now + 750
+    let before = a.sys.accessibility && a.sys.other.is_empty()
+    let paused = a.should_pause()
+    if a.st.backend.live {
+        a.sys = SystemInfo.read()?
+        if !a.automatic { a.st.backend.scan.screens = connected_screens()? }
+    } else if !a.sim_path.is_empty() {
+        let stamp = Files.mtime(a.sim_path)
+        if stamp != a.sim_time && stamp != 0 {
+            a.st.backend.scan = read_survey(read_text(a.sim_path)?)?
+            a.sim_time = stamp
+            a.next_survey = 0
+        }
+    }
+    a.note_input()
+    a.refresh_config()?
+    let permitted = a.sys.accessibility && a.sys.other.is_empty()
+    if a.automatic && !permitted {
+        a.pause(false)
+        a.warn(if !a.sys.accessibility { "Accessibility permission required" } else { "Another window manager is active" })
+    } else if a.automatic && !paused && a.should_pause() {
+        a.auto_paused = true
+        a.pause(false)
+    } else if permitted && !a.automatic && !a.restoring && !a.manually_paused &&
+        (!before || (a.auto_paused && !a.should_pause())) { a.ready(false)? }
+}
+
+pub fn Agent.changed(mut a: Agent, show: bool) needs { Files } {
+    a.dirty_ui = true
+    a.show_hud = show
+    a.remember_at = a.st.session.now + 10000
+    a.journal.record(a.st, false)
+}
+
+pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fails { Problem } {
+    let now = a.st.session.now
+    a.next_survey = now + 2000
+    if !a.automatic { return }
+    let before = a.should_pause()
+    a.st.backend.refresh(!interactive)?
+    if a.st.backend.scan.sleeping || a.st.backend.scan.overview { a.next_survey = now + 250; return }
+    if !before && a.should_pause() {
+        a.auto_paused = true
+        a.pause(false)
+        return
+    }
+    if !a.st.backend.scan.complete && !interactive { a.next_survey = now + 150; return }
+    let was = a.st.session.state.active()
+    let revisions = a.st.session.state.revision
+    let writes = a.st.backend.writes
+    let _ = a.st.observe()?
+    if a.st.backend.scan.mouse_down { a.next_survey = now + 120; return }
+    if !interactive && Bridge.pending() != 0 { a.next_survey = now + 50; return }
+    a.st.present(false)?
+    a.st.focus()?
+    let changed = a.st.session.dirty || revisions != a.st.session.state.revision || a.st.backend.writes != writes
+    a.st.session.persist(a.st.dir)?
+    if changed {
+        a.changed(was != a.st.session.state.active())
+        a.next_survey = now + 120
+    } else if !a.journal.pending.is_empty() || now >= a.journal.last_snapshot + 900000 {
+        a.journal.record(a.st, false)
+    }
+    if a.st.session.transient.handoff.len() > 0 { a.next_survey = now + 150 }
+    if a.st.session.transient.pending_tab.is_some() { a.next_survey = now + 32 }
+    if a.remember_at > 0 && now >= a.remember_at {
+        a.st.session.remember(a.st.dir, a.st.backend.scan, Files.millis(1))?
+        a.remember_at = 0
+    }
+}

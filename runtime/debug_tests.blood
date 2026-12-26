@@ -1,0 +1,17 @@
+namespace bloodcirculation
+
+test "debug geometry and navigation have the same focus resolver as commands" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-debug")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let dump: DebugState = std.json.decode(std.json.encode(st.debug()))?
+        assert dump.displays.len() == 2 && dump.displays[0].layout.len() == 2
+        assert dump.terminal().contains("right: window 102")
+        st.command("focus right")?
+        assert st.backend.scan.focused == (dump.targets.get("right") ?? .None)
+        assert parse_action("move 3 --follow", false)?.ack() == "move and switch to workspace 3 queued"
+    }
+}
