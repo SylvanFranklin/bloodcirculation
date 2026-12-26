@@ -167,13 +167,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extended", action="store_true",
                         help="check every debug field and command in 965 recorded traces")
+    parser.add_argument("-j", "--jobs", type=int, choices=range(1, 5), default=2,
+                        help="maximum concurrent simulated desktops (default 2)")
     args = parser.parse_args()
     if args.extended:
         with gzip.open(FIXTURE.with_name("reference.jsonl.gz"), "rt") as source:
             lines = list(source)
     else:
         lines = FIXTURE.read_text().splitlines()
-    with ThreadPoolExecutor(max_workers=4) as workers:
+    with ThreadPoolExecutor(max_workers=args.jobs) as workers:
         total = sum(workers.map(verify, enumerate(lines, 1)))
     print(f"{len(lines)} command traces matched across {total} states")
 
