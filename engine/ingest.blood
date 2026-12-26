@@ -67,10 +67,34 @@ priv fn empty_destination(mut s: Session, scan: Survey) -> u64 {
     id
 }
 
+// Determine ownership in observation order so that only the first eligible
+// window consumes a first-window rule. Insert cross-workspace routes before
+// local tiles, preserving both the model's identities and each desk's slots.
+@derive(Copy)
+priv struct Arrival {
+    index: u64
+    early: bool
+    adopted: bool
+    focus: Option<Selection>
+}
+
+priv fn place_arrival(mut s: Session, arrival: Arrival) fails { Problem } {
+    let slot = s.state.clients[arrival.index].slot
+    let id = s.state.clients[arrival.index].desk
+    if s.state.clients[arrival.index].mode == .Tile {
+        s.tile(id, slot)
+        s.state.desks[id].last_tile = slot
+    }
+    if arrival.adopted { s.choose(slot, false) }
+    if arrival.focus is .Some(selection) { s.show(id, slot, selection)? }
+    s.touch()
+}
+
 priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64,
-                   memory: Option<PlacementMemory>, empty: u64) fails { Problem } {
+                   memory: Option<PlacementMemory>, empty: u64) -> Arrival fails { Problem } {
     let rule = s.config.disposition(app.bundle, w.title, w.resizable && !w.dialog)
-    let id = initial_desk(s, w)
+    let origin = initial_desk(s, w)
+    let id = origin
     let used = for old in s.state.clients {
         if old.window.app == app.id && old.consumed_route { break true }
     } else { false }
@@ -97,6 +121,9 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64,
         adopted = true
     }
     s.require_desk(id)?
+    if mode == .Float && origin != id && screen_at(s.screens, w.frame.cx(), w.frame.cy()) is .Some(d) {
+        floating = w.frame.translated(s.screens[d].display.frame, s.area(id))
+    }
     if memory is .Some(old) && old.workspace.id == canonical(id) {
         recalled = true
         if !rule.forced_tile && !rule.pinned {
@@ -106,21 +133,17 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64,
     }
     if !recalled && mode == .Tile && s.config.settings.float_new_windows && !rule.forced_tile &&
         rule.home == 0 && !launched && s.transient.detached != .Some(w.id) { mode = .Float }
-    if mode == .Tile {
-        s.tile(id, slot)
-        s.state.desks[id].last_tile = slot
-        if launched { s.launch_id = 0 }
-    }
+    if mode == .Tile && launched { s.launch_id = 0 }
     let consumed = mode == .Tile || (rule.home != 0 && !rule.floating)
     let source = if routed { "rule" } else if recalled { "recall" } else { "active" }
     let c = Client { slot, source, window: w.id, bundle: app.bundle.clone(), desk: id, mode, rule,
                      resizable: w.resizable, frame: w.frame, consumed_route: consumed,
                      floating: if mode == .Tile { empty_rect() } else { floating }, opened: s.now }
     s.state.clients.push(c)
-    if mode == .Tile { s.state.number_tile(s.state.clients.len() - 1) }
-    if adopted { s.choose(slot, false) }
-    if follow || (launched && s.state.shown(id)) { s.show(id, slot, if follow { .Command } else { .Pointer })? }
-    s.touch()
+    let focus: Option<Selection> = if follow { .Some(.Command) }
+        else if launched && s.state.shown(id) { .Some(.Pointer) } else { .None }
+    Arrival { index: s.state.clients.len() - 1, adopted, focus,
+              early: mode == .Tile && origin != id && (routed || s.transient.detached == .Some(w.id)) }
 }
 
 priv fn restore_split(mut s: Session, slot: u64, old: PlacementMemory) {
@@ -284,15 +307,32 @@ pub fn Session.ingest_reserved(mut s: Session, scan: Survey, parked: [Parked]) -
     let memory = s.recall(scan, events)
     let empty = empty_destination(mut s, scan)
     let restrict = scan.focused != s.transient.external
+    let batch = events.len() > 1 && (!s.config.rules.is_empty() || s.transient.detached.is_some())
+    let early: Vec<Arrival> = []
+    let local: Vec<Arrival> = []
     for event in events {
         if event is .WindowInserted { slot, window } {
             let .Some(i) = scan.sample(window.app) else { fail problem("missing window sample") }
             let .Some(j) = scan.apps[i].windows.find_index({ w => w.id == window }) else { fail problem("missing reading") }
             let choice = if restrict && scan.focused is .Some(w) && w.app != window.app { 0 } else { empty }
-            new_client(mut s, scan.apps[i], scan.apps[i].windows[j], slot, memory.get_cloned(window), choice)?
+            let arrival = new_client(mut s, scan.apps[i], scan.apps[i].windows[j], slot, memory.get_cloned(window), choice)?
+            if !batch { place_arrival(mut s, arrival)? }
+            else if arrival.early { early.push(arrival) }
+            else { local.push(arrival) }
             let _ = s.transient.handoff.remove(window)
         }
     }
+    if early.len() > 1 {
+        early.sort_by { x, y =>
+            let a = s.state.clients[x.index].window
+            let b = s.state.clients[y.index].window
+            if a.app.pid != b.app.pid { std.Ord.cmp(a.app.pid, b.app.pid) }
+            else if a.app.launched_at != b.app.launched_at { std.Ord.cmp(a.app.launched_at, b.app.launched_at) }
+            else { std.Ord.cmp(a.window_id, b.window_id) }
+        }
+    }
+    for a in early { place_arrival(mut s, a)? }
+    for a in local { place_arrival(mut s, a)? }
     if memory.len() > 0 {
         for event in events {
             if event is .WindowInserted { slot, window } && memory.get_view(window) is .Some(saved) {

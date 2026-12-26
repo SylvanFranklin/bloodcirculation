@@ -283,3 +283,38 @@ test "new focus on a chosen empty desk limits adoption to the focused app" {
     assert s.state.window(s.state.focused) == scan.focused
     s.state.validate()?
 }
+
+test "a rule crossing displays inserts before local arrivals on the same active workspace" {
+    let scan = desktop()
+    scan.apps[1].windows[0].frame.x = -1850
+    let config = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Browser'\naction='route'\nworkspace=1\nwindows='all'")?
+    let s = new_session(move config, scan.screens, 1)?
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [2, 1]
+    assert s.state.clients[0].local_slot == 2 && s.state.clients[1].local_slot == 1
+    assert s.state.clients[1].target.x == 0 && s.state.clients[0].target.x == 720
+    s.state.validate()?
+}
+
+test "a title rule moves a floating panel's offset onto its destination display before parking" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-panel-route")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        let w = mock_window(12, 102)
+        scan.apps[1].windows[0].frame = rect(-1850, 112, 400, 310)
+        scan.apps[1].windows[0].title = .Some("Example panel")
+        scan.apps[1].windows[0].dialog = true
+        let config = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Browser'\ntitle_contains='panel'\naction='route'\nworkspace='Y'")?
+        let st = simulated(dir, move scan, move config)?
+        st.present(false)?
+        let expected = rect(70, 94, 400, 310)
+        assert st.ledger.original(w) == .Some(expected)
+        st.command("switch Y")?
+        assert st.backend.scan.apps[1].windows[0].frame == expected
+        st.command("switch 1")?
+        assert st.recover(true)? == 0
+        assert st.backend.scan.apps[1].windows[0].frame == expected
+    }
+}
