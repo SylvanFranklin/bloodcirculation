@@ -48,7 +48,8 @@ def integration(directory, mode):
 
     def start():
         nonlocal proc
-        proc = subprocess.Popen([BIN, mode, FIXTURE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        exe = BIN.with_name("bloodcirculation-agent") if BIN.parent.name == "MacOS" else BIN
+        proc = subprocess.Popen([exe, mode, FIXTURE], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         wait_until(lambda: sock.is_socket() or proc.poll() is not None)
         assert proc.poll() is None, proc.communicate()
         assert query("status")["mode"] == "automatic"
@@ -140,6 +141,9 @@ def integration(directory, mode):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--appkit", action="store_true", help="Run the worker on its production pthread under AppKit")
+    parser.add_argument("--bundle", action="store_true", help="Use signed bundle executables")
     args = parser.parse_args()
+    if args.bundle:
+        BIN = ROOT / "build/bloodcirculation.app/Contents/MacOS/bloodcirculation"
     with tempfile.TemporaryDirectory(prefix="bc-test-", dir="/tmp") as tmp:
         integration(Path(tmp), "--test-host" if args.appkit else "simulate")

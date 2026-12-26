@@ -1,0 +1,56 @@
+BLOOD ?= blood
+BUILD = build
+CLI = $(BUILD)/bloodcirculation
+APP = $(CLI).app
+NATIVE = $(BUILD)/libCirculation.dylib
+BLOOD_SRC = main.blood package.blood package.lock $(wildcard */*.blood) $(wildcard platform/*.c) platform/driver.h
+BRIDGE_SRC = $(wildcard native/*.m)
+OBJS = $(patsubst native/%.m,$(BUILD)/objects/%.o,$(BRIDGE_SRC))
+FLAGS = -O3 -fobjc-arc -fblocks -fvisibility=hidden -mmacosx-version-min=15.0 \
+        -Wall -Wextra -Werror -Wno-deprecated-declarations
+LIBS = -framework Carbon -framework AppKit -framework ApplicationServices -framework ServiceManagement
+
+.PHONY: all app release native check test smoke compat scenes clean archive
+all: app
+app: release
+	@bash packaging/package.sh
+	@echo "Built $(APP)"
+release: $(CLI) $(NATIVE)
+native: $(NATIVE)
+
+$(CLI): $(BLOOD_SRC) Makefile
+	@mkdir -p $(BUILD)
+	$(BLOOD) build --release -o $(CLI)
+	@nm -gm $(CLI) | grep -q ' external _bc_worker$$' || (echo 'Missing worker export' >&2; exit 1)
+
+$(BUILD)/objects/%.o: native/%.m $(wildcard native/*.h) platform/driver.h Makefile
+	@mkdir -p $(BUILD)/objects
+	@clang $(FLAGS) -c $< -o $@
+
+$(NATIVE): $(OBJS)
+	@clang -dynamiclib $(FLAGS) -Wl,-install_name,@rpath/libCirculation.dylib -o $@ $(OBJS) $(LIBS)
+
+check:
+	$(BLOOD) check
+	$(BLOOD) lint
+
+smoke: app
+	python3 tools/agent_test.py
+	python3 tools/agent_test.py --appkit --bundle
+	python3 tools/scenes.py
+
+test: smoke
+	$(BLOOD) test
+
+compat: release
+	python3 tools/config_compat.py
+	python3 tools/replays.py --seeds 100
+
+scenes: app
+	python3 tools/scenes.py --output build/scenes
+
+archive: app
+	ditto -c -k --keepParent --sequesterRsrc $(APP) $(BUILD)/bloodcirculation.zip
+
+clean:
+	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/scenes

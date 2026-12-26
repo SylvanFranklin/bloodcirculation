@@ -287,7 +287,11 @@ void BCToggleTiling(void) {
 }
 NSView *BCSettingsView(NSString *pane) {
     preferences = [BCPreferences new];
-    return [preferences compose:pane height:BCHeight];
+    NSView *v = [preferences compose:pane height:BCHeight];
+    if ([pane isEqual:@"updates"]) {
+        [preferences.doc scrollPoint:NSMakePoint(0,NSHeight(preferences.doc.bounds)-NSHeight(preferences.scroll.bounds))];
+    }
+    return v;
 }
 void BCShowSettings(NSString *pane, NSString *highlight) {
     if (!BCState) return;
