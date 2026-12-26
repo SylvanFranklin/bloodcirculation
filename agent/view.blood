@@ -38,6 +38,7 @@ pub struct Presentation {
     pub agent: AgentSettings
     pub prefs: Settings
     pub labs: Map<str, bool>
+    pub outer: i64
     pub modifier: u64
     pub keep_visible: bool
     pub shortcuts: Shortcuts
@@ -69,7 +70,7 @@ pub fn Agent.view(a: Agent) -> Presentation {
     let out = Presentation {
         status: a.status(), agent: a.settings(), prefs: cfg.settings.clone(), labs: cfg.labs.clone(),
         config_path: a.config_path.clone(), config_ok: a.config_ok, config_stamp: a.config_time,
-        modifier: cfg.shortcuts.base() ?? 1, keep_visible: cfg.shortcuts.option_click_keep_visible ?? true,
+        outer: cfg.outer ?? 0, modifier: cfg.shortcuts.base() ?? 1, keep_visible: cfg.shortcuts.option_click_keep_visible ?? true,
         shortcuts: cfg.shortcuts.clone(), bindings: cfg.plan() ?? [], rules: cfg.rules.clone(),
         assignments: cfg.workspaces.clone(), screens: s.screens.clone(), active: s.state.active(),
         focused: s.state.focused, display: s.state.display, mru: s.state.mru.clone(),

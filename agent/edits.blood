@@ -27,6 +27,20 @@ priv fn edit_shortcuts(mut d: Document, args: Vec<str>) fails { Problem } {
         set_path(mut d, "shortcuts.$kind", value)?
         return
     }
+    if kind == "add" && args.len() == 3 {
+        let next = chord(value)?
+        let _ = parse_action(args[2], true)?
+        for shortcut in d.config.plan()? {
+            if shortcut.chord != next { continue }
+            if shortcut.command != "none" { fail problem("Shortcut is already in use") }
+        }
+        let key = value.clone()
+        for name in d.config.shortcuts.bindings.keys_view() {
+            if chord(name)? == next { key = name.clone(); break }
+        }
+        set_path(mut d, binding_path(key), quoted(args[2]))?
+        return
+    }
     if kind == "bind" && args.len() == 4 {
         let prior = chord(value)?
         let new = args[2].clone()
@@ -81,17 +95,41 @@ priv fn replace_rule(mut d: Document, edit: Edit) fails { Problem } {
     d.source = insert_table(d.source, "rules", pos - 1, total, rule_body(r, "\n"), rule_body(r, ", "))?
 }
 
-pub fn Document.adjust(mut d: Document, e: Edit) fails { Problem } {
+pub fn Document.adjust(mut target: Document, e: Edit) fails { Problem } {
+    let d = Document { path: target.path.clone(), source: target.source.clone(), exists: target.exists,
+                       config: target.config.clone() }
     match e.group {
         "config" => { let _ = config_action(mut d, e.args, false)? }
+        "gaps" => {
+            let points = e.args.get(0) ?? ""
+            let raw = setting_value(d.config, "gaps.inner", points)?
+            for key in ["top", "bottom", "left", "right"] { set_path(mut d, "settings.gaps.$key", "")? }
+            set_path(mut d, "settings.gaps.inner", raw)?
+            set_path(mut d, "settings.gaps.outer", raw)?
+        }
         "shortcuts" => edit_shortcuts(mut d, e.args)?
         "rules" => { let _ = rules_action(mut d, e.args, false)? }
         "rule" => replace_rule(mut d, e)?
+        "priority" => {
+            let n = d.config.rules.len()
+            let i = e.index
+            if i == 0 || i > n { fail problem("unknown rule") }
+            let target = match e.args.get(0) ?? "" {
+                "up" => i - 1
+                "down" => i + 1
+                _ => fail problem("expected up or down")
+            }
+            if target == 0 || target > n { fail problem("no adjacent rule") }
+            let r = d.config.rules[i - 1].clone()
+            let _ = rules_action(mut d, ["remove", "$i"], false)?
+            d.source = insert_table(d.source, "rules", target - 1, n - 1, rule_body(r, "\n"), rule_body(r, ", "))?
+        }
         "workspaces" => { let _ = workspaces_action(mut d, e.args, false)? }
         "order" => set_path(mut d, "settings.workspace_order", if e.order.is_empty() { "" } else { std.json.encode(e.order) })?
         _ => fail problem("unknown preference")
     }
-    let _ = parse_config(d.source)?
+    d.config = parse_config(d.source)?
+    target = move d
 }
 
 pub fn Agent.edit(mut a: Agent, e: Edit) needs { std.sys.Fs, Files, Bridge } fails { Problem } {
@@ -99,9 +137,8 @@ pub fn Agent.edit(mut a: Agent, e: Edit) needs { std.sys.Fs, Files, Bridge } fai
     let old = d.source.clone()
     d.adjust(e)?
     if d.source == old { return }
-    let check = parse_config(d.source)?
     if a.automatic && a.st.backend.live && e.group == "shortcuts" {
-        let plan = check.plan()?
+        let plan = d.config.plan()?
         let _ = native("try-hotkeys", "{\"keys\":${std.json.encode(plan)}}")?
     }
     if (try d.commit(old)).is_err() {
@@ -136,4 +173,29 @@ test "settings rule editor keeps first-match ordering and updates in place" {
     d.adjust(Edit { group: "rule", index: 1, rule: .Some(r) })?
     d.config = parse_config(d.source)?
     assert d.config.rules[0].action == "pin" && d.config.rules[1].action == "float"
+}
+
+test "combined spacing and new shortcut edits validate as a single document" {
+    let src = "version=1\n[settings.gaps]\ninner=10\nouter=4\nbottom=3\nleft=7\n# done\n"
+    let d = Document { path: "", exists: false, source: src, config: parse_config(src)? }
+    d.adjust(Edit { group: "gaps", args: ["6"] })?
+    d.config = parse_config(d.source)?
+    let g = d.config.settings.gaps
+    assert g.inner == 6 && g.bottom == 6 && g.left == 6 && d.source.contains("# done")
+    assert (try d.adjust(Edit { group: "gaps", args: ["55"] })).is_err()
+    d.adjust(Edit { group: "shortcuts", args: ["add", "ctrl+cmd+u", "switch 1"] })?
+    d.config = parse_config(d.source)?
+    assert d.config.shortcuts.bindings.get("ctrl+cmd+u")? == "switch 1"
+    assert (try d.adjust(Edit { group: "shortcuts", args: ["add", "ctrl+cmd+u", "switch 2"] })).is_err()
+}
+
+test "rule priority edits can move in both directions without dropping other groups" {
+    let src = "version=1\n[[rules]]\nbundle_id='example.a'\naction='tile'\n[[rules]]\ntitle_contains='test'\naction='float'\n[settings]\nhud=false"
+    let d = Document { path: "", exists: true, source: src, config: parse_config(src)? }
+    d.adjust(Edit { group: "priority", index: 2, args: ["up"] })?
+    assert d.config.rules[0].action == "float"
+    assert !d.config.settings.hud
+    d.adjust(Edit { group: "priority", index: 1, args: ["down"] })?
+    assert d.config.rules[0].action == "tile"
+    assert d.config.rules[1].title_contains == .Some("test")
 }
