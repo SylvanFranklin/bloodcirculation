@@ -36,10 +36,14 @@ pub fn command(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files } f
     fail usage(help_text(cmd)?)
 }
 
-pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files, Bridge } fails { Problem } {
+pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Files, Bridge } fails { Problem } {
     let cmd = args.get(0) ?? ""
     if args.contains("--help") || args.contains("-h") || (cmd == "ctl" && (args.get(1) ?? "") == "help") {
         return command(args)?
+    }
+    match cmd {
+        "displays" | "snapshot" | "watch" | "watch-window" | "run" | "retile" | "hud" => return live_cli(args)?
+        _ => ()
     }
     if (Bridge.agent() != 0 && cmd.is_empty()) || cmd == "agent" {
         start_agent("")?

@@ -57,10 +57,14 @@ int64_t bc_submit(const uint8_t *op, size_t n, const uint8_t *data, size_t len) 
 }
 
 
+// A direct reference roots the exported worker under release dead stripping.
+// Standalone Blood test executables omit non-test exports, so supply a weak
+// failure only for those binaries. The app build verifies a strong symbol.
+__attribute__((weak, noinline)) int32_t bc_worker(void) { return 125; }
+
 int32_t bc_run(const uint8_t *scene, size_t n) {
     pthread_once(&loaded, load_adapter);
-    int (*bc_worker)(void) = (int(*)(void))dlsym(RTLD_MAIN_ONLY, "bc_worker");
-    if (!app_main || !bc_worker || n > 4096 || (n && memchr(scene, 0, n))) return -1;
+    if (!app_main || n > 4096 || (n && memchr(scene, 0, n))) return -1;
     char *name = n ? strndup((const char *)scene, n) : strdup("");
     if (!name) return -1;
     BCCallbacks callbacks = { bc_post, bc_pending, bc_worker };

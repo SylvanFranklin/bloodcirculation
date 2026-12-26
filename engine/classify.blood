@@ -1,0 +1,68 @@
+namespace bloodcirculation
+
+// Raw title-button state from Accessibility. 0 = absent, 1 = disabled,
+// 2 = enabled. Presence and enabledness have different meanings for regular
+// applications, accessory popups and modal panels.
+@derive(std.Json)
+pub struct Traits {
+    pub subrole: str
+    pub accessory: bool = false
+    pub close: i32 = 0
+    pub zoom: i32 = 0
+    pub full: i32 = 0
+    pub mini: i32 = 0
+    pub identifier: str = ""
+    pub cancel: bool = false
+    pub default_button: bool = false
+    pub title_bar: bool = false
+}
+
+priv fn chromium_dialog(bundle: str, document: Option<str>) -> bool {
+    let url = if document is .Some(v) { std.text.ascii_lower_str(v.trim()) } else { "" }
+    if url.starts_with("devtools://") || url.starts_with("chrome-devtools://") { return false }
+    let id = std.text.ascii_lower_str(bundle)
+    for root in ["com.google.chrome", "org.chromium.chromium", "com.brave.browser", "com.microsoft.edgemac",
+                 "net.imput.helium", "company.thebrowser.browser", "company.thebrowser.dia", "com.operasoftware.opera",
+                 "com.operasoftware.operagx", "com.operasoftware.operanext", "com.operasoftware.operadeveloper"] {
+        if id == root || id.starts_with("$root.") { return true }
+    }
+    (id == "com.vivaldi.vivaldi" || id.starts_with("com.vivaldi.vivaldi.")) &&
+        (url.starts_with("chrome-extension://") || url.starts_with("extension://"))
+}
+
+pub fn Reading.classify(mut w: Reading, bundle: str) -> bool {
+    let .Some(t) = w.traits else { return true }
+    if w.frame.width < 50 || w.frame.height < 50 { return false }
+    let standard = t.subrole == "AXStandardWindow"
+    let panel = t.subrole == "AXDialog" || t.subrole == "AXSystemDialog"
+    if !standard && !panel && t.subrole != "AXFloatingWindow" && t.subrole != "AXSystemFloatingWindow" { return false }
+    let file = match std.text.ascii_lower_str(t.identifier) {
+        "open-panel" | "save-panel" | "nsopenpanel" | "nssavepanel" => true
+        _ => false
+    }
+    let popup = t.title_bar && chromium_dialog(bundle, w.document)
+    let primary = t.full != 0 || t.zoom == 2
+    if t.accessory && t.full != 2 && t.close != 2 { return false }
+    if !standard && t.close != 2 && t.full == 0 && !w.modal && !file && !t.cancel && !t.default_button { return false }
+    w.dialog = !standard || w.modal || file || t.cancel || popup ||
+        (t.close == 0 && t.full == 0 && t.zoom == 0 && t.default_button) ||
+        (if t.accessory { t.full != 2 } else { t.close != 0 && !primary })
+    if w.layer == 8 { w.modal = true }
+    if w.layer == 3 {
+        w.modal = w.modal || panel || t.cancel || t.default_button || file ||
+            (!t.accessory && !popup && standard && t.close == 2 && (!primary || t.mini != 2))
+    }
+    w.layer == 0 || ((w.layer == 3 || w.layer == 8) && w.modal)
+}
+
+pub fn Survey.classify(mut s: Survey) {
+    for a in mut s.apps {
+        let name = a.bundle.clone()
+        let keep: Set<Window> = Set.new()
+        for w in mut a.windows {
+            if w.classify(name) { let _ = keep.insert(w.id) }
+            w.traits = .None
+        }
+        a.windows.retain { w => keep.contains(w.id) }
+    }
+}

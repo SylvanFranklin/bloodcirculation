@@ -1,0 +1,23 @@
+namespace bloodcirculation
+
+test "AX subroles, Helium popup and devtools, utility overlays and JetBrains dialogs" {
+    let w = mock_read(101, 1)
+    w.traits = .Some(Traits { subrole: "AXStandardWindow", close: 2, full: 2, title_bar: true })
+    assert w.classify("net.imput.helium") && w.dialog
+    w.document = .Some("devtools://")
+    assert w.classify("net.imput.helium") && !w.dialog
+    w.traits = .Some(Traits { subrole: "AXStandardWindow" })
+    assert w.classify("com.mitchellh.ghostty") && !w.dialog
+    w.traits = .Some(Traits { subrole: "AXDialog", close: 1 })
+    assert !w.classify("com.apple.dt.Xcode")
+    w.traits = .Some(Traits { subrole: "AXDialog", cancel: true })
+    assert w.classify("example.dialog") && w.dialog
+    w.traits = .Some(Traits { subrole: "AXFloatingWindow", close: 2, mini: 2 })
+    w.layer = 3
+    assert !w.classify("example.utility")
+    w.traits = .Some(Traits { subrole: "AXStandardWindow", close: 2 })
+    assert w.classify("com.jetbrains.idea") && w.modal
+    let scan = desktop()
+    scan.apps[0].windows[0].traits = .Some(Traits { subrole: "AXUnknown" })
+    assert read_survey(std.json.encode(scan))?.apps[0].windows.is_empty()
+}

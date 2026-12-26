@@ -32,6 +32,7 @@ pub struct FocusRequest {
 // planner and confirmation logic. A simulated session cannot call AppKit.
 pub struct Desktop {
     pub live: bool = false
+    pub probe_only: bool = false
     pub scan: Survey = Survey { screens: [] }
     pub blocked: Vec<Window> = []
     pub limits: Map<Window, Rect> = Map.new()
@@ -77,12 +78,13 @@ pub fn read_survey(data: str) -> Survey fails { Problem } {
         std.json.Bad { at, .. } => fail problem("malformed desktop sample at byte $at")
     }
     scan.checked()?
+    scan.classify()
     scan
 }
 
 pub fn Desktop.refresh(mut backend: Desktop, preemptible: bool) needs { Bridge } fails { Problem } {
     if backend.live {
-        let data = native("survey", if preemptible { "background" } else { "interactive" })?
+        let data = native("survey", if backend.probe_only { "probe" } else if preemptible { "background" } else { "interactive" })?
         backend.scan = read_survey(data)?
     }
     backend.surveys += 1

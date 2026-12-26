@@ -1,0 +1,233 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+pub struct AppliedResult {
+    pub window: Window
+    pub target: Rect
+    pub actual: Option<Rect>
+    pub outcome: str
+}
+
+@derive(std.Json)
+pub struct Snapshot {
+    pub observation: Observation
+    pub reconciliation: Step
+    @std.Json(omit_empty)
+    pub apply_results: Option<Vec<AppliedResult>> = .None
+}
+
+@derive(std.Json)
+pub struct Watch {
+    pub steps: Vec<Snapshot> = []
+}
+
+pub struct Scope {
+    pub app: Application
+    pub original: Rect
+    pub anchor: Rect
+    pub excluded: Set<u32> = Set.new()
+    pub allowed: Set<u32> = Set.new()
+    pub missed: u64 = 0
+}
+
+pub fn scope_window(observation: Observation, n: u32) -> Scope fails { Problem } {
+    for sample in observation.applications {
+        if sample is .Complete { app, windows, .. } {
+            for w in windows {
+                if w.id.window_id != n { continue }
+                let s = Scope { app: app.clone(), original: w.frame, anchor: w.frame }
+                let _ = s.allowed.insert(n)
+                for other in windows {
+                    if other.id != w.id { let _ = s.excluded.insert(other.id.window_id) }
+                }
+                return s
+            }
+        }
+    }
+    fail problem("window $n is not currently eligible")
+}
+
+pub fn Scope.select(mut scope: Scope, observation: Observation) -> AppObservation {
+    for sample in observation.applications {
+        if sample is .Complete { app, focused, windows } && app.id == scope.app.id {
+            let candidates: Vec<Observed> = []
+            let choice: Option<Observed> = .None
+            for w in windows {
+                let n = w.id.window_id
+                if scope.allowed.contains(n) || (!scope.excluded.contains(n) && w.frame.near(scope.anchor, 100)) {
+                    candidates.push(w)
+                    if focused == .Some(w.id) { choice = .Some(w); break }
+                    if choice.is_none() && scope.allowed.contains(n) { choice = .Some(w) }
+                }
+            }
+            if choice.is_none() && candidates.len() == 1 { choice = .Some(candidates[0]) }
+            if choice is .Some(w) {
+                let _ = scope.allowed.insert(w.id.window_id)
+                scope.anchor = w.frame
+                scope.missed = 0
+                let target: Option<Window> = if focused == .Some(w.id) { focused } else { .None }
+                return .Complete { app: app.clone(), focused: target, windows: [w] }
+            }
+        }
+    }
+    scope.missed += 1
+    if scope.missed <= 8 { return .Unavailable { app: scope.app.id, error: "scoped window is settling or absent" } }
+    .Complete { app: scope.app.clone(), focused: .None, windows: [] }
+}
+
+pub struct Watcher {
+    pub cycle: u64 = 0
+    pub model: Model = Model {}
+    pub evidence: Evidence = Evidence {}
+    pub known: Vec<App> = []
+    pub initial: u32 = 0
+    pub scopes: Vec<Scope> = []
+}
+
+priv fn add_absent(mut watcher: Watcher, mut obs: Observation, scan: Survey) {
+    let present: Set<App> = Set.new()
+    for sample in obs.applications {
+        match sample {
+            .Complete { app, .. } => {
+                let _ = present.insert(app.id)
+                if !watcher.known.contains(app.id) { watcher.known.push(app.id) }
+            }
+            .Unavailable { app, .. } | .Terminated(app) => { let _ = present.insert(app) }
+        }
+    }
+    let gone: Set<App> = Set.new()
+    for app in watcher.known {
+        if present.contains(app) { continue }
+        if scan.sample(app).is_some() || !scan.complete {
+            obs.applications.push(.Unavailable { app, error: "application was absent from the Core Graphics snapshot" })
+        } else {
+            obs.applications.push(.Terminated(app))
+            let _ = gone.insert(app)
+        }
+    }
+    watcher.known.retain { app => !gone.contains(app) }
+}
+
+pub fn Watcher.accept(mut watcher: Watcher, scan: Survey, settings: Settings) -> Snapshot fails { Problem } {
+    watcher.cycle += 1
+    let obs = scan.probe(watcher.cycle)
+    let output = scan.screens[0].display.frame
+    if watcher.initial != 0 {
+        if watcher.scopes.is_empty() { watcher.scopes.push(scope_window(obs, watcher.initial)?) }
+        let scoped = watcher.scopes[0].select(obs)
+        obs.applications = [scoped]
+        output = watcher.scopes[0].original
+    } else {
+        let selected: Vec<AppObservation> = []
+        for sample in obs.applications {
+            if sample is .Complete { app, windows, focused } {
+                let main: Vec<Observed> = []
+                for w in windows { if output.contains_center(w.frame) { main.push(w) } }
+                selected.push(.Complete { app: app.clone(), focused, windows: main })
+            } else { selected.push(sample.clone()) }
+        }
+        obs.applications = move selected
+        add_absent(mut watcher, mut obs, scan)
+    }
+    let cfg = Output { output, spacing: settings.spacing(), layout: settings.layout.clone() }
+    let decisions = reconcile(mut watcher.model, obs, watcher.evidence, cfg.frame_tolerance, [])
+    let placements = flat(watcher.model, cfg)
+    watcher.evidence.record(watcher.model, obs, placements)
+    Snapshot { observation: obs, reconciliation: Step { model: watcher.model.clone(), decisions, placements } }
+}
+
+pub fn Snapshot.commit(mut snap: Snapshot, mut desktop: Desktop, once: bool) needs { Bridge } fails { Problem } {
+    if !desktop.scan.complete || desktop.scan.mouse_down || desktop.scan.sleeping || desktop.scan.overview {
+        fail problem("refusing to apply an incomplete window observation")
+    }
+    let observed: Map<Window, Rect> = Map.new()
+    for sample in snap.observation.applications {
+        if sample is .Complete { windows, .. } {
+            for w in windows { observed.insert(w.id, w.frame) }
+        } else if once && sample is .Unavailable { .. } {
+            fail problem("refusing to apply an incomplete window observation")
+        }
+    }
+    let moves: Vec<Motion> = []
+    for p in snap.reconciliation.placements {
+        let .Some(w) = p.window else { continue }
+        let .Some(f) = observed.lookup(w) else { continue }
+        if !once && f.near(p.frame, 2) { continue }
+        moves.push(Motion { id: w, frame: p.frame, operation: .Place })
+    }
+    let replies = desktop.apply(moves)?
+    let results: Vec<AppliedResult> = []
+    for i in 0..replies.len() {
+        let r = replies[i]
+        let goal = moves[i].frame
+        let outcome = if !r.verified { "unavailable" } else if r.frame.near(goal, 2) { "applied" } else { "constrained" }
+        let actual: Option<Rect> = if r.verified { .Some(r.frame) } else { .None }
+        results.push(AppliedResult { window: r.id, target: goal, actual, outcome })
+    }
+    snap.apply_results = .Some(move results)
+}
+
+pub fn live_cli(args: Vec<str>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, Bridge } fails { Problem } {
+    let cmd = args[0].clone()
+    if cmd == "displays" && args.len() == 1 {
+        let screens = connected_screens()?
+        let output: Vec<Display> = []
+        for s in screens { output.push(s.display.clone()) }
+        return std.json.encode_pretty(output)
+    }
+    if cmd == "hud" && args.len() == 1 {
+        Bridge.signals()
+        let dir = support()?
+        while Bridge.interrupted() == 0 {
+            let text = request_at(dir, "debug")?
+            let dump: DebugState = std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid agent state") }
+            std.sys.Stdio.write_out(dump.terminal()) catch { std.sys.IoError { .. } => return "" }
+            let _ = take_reply(Bridge.receive(250))?
+            if Bridge.origin() != 0 { break }
+        }
+        return ""
+    }
+    let apply = args[args.len() - 1] == "--apply"
+    let len = if apply { args.len() - 1 } else { args.len() }
+    let once = cmd == "snapshot" || cmd == "retile"
+    let persistent = cmd == "run"
+    let watcher = Watcher {}
+    let count: u64 = 1
+    if (once || persistent) && len == 1 && (!apply || cmd != "snapshot") {
+        if persistent { count = std.u64.MAX }
+    } else if (cmd == "watch" && len == 2) || (cmd == "watch-window" && len == 3) {
+        count = std.num.parse_u64(args[len - 1]) ?? 0
+        if count == 0 { fail usage("cycles must be a positive number") }
+        if cmd == "watch-window" {
+            let n = std.num.parse_u64(args[1]) ?? 0
+            if n == 0 || n > 4294967295 { fail usage("invalid window number") }
+            watcher.initial = n.to_u32()
+        }
+    } else { fail usage(help_text(cmd)?) }
+    if apply {
+        let other = SystemInfo.read()?.other
+        if !other.is_empty() { fail problem("pause or quit $other before applying frames") }
+        if (try request_at(support()?, "status")).is_ok() { fail problem("use ctl retile while the agent is running") }
+    }
+    let path = config_path()?
+    let settings = if (try open_document(path)) is .Ok(d) { d.config.settings.clone() } else { Settings {} }
+    let result = Watch {}
+    let desktop = Desktop { live: true, probe_only: true }
+    Bridge.signals()
+    while watcher.cycle < count && Bridge.interrupted() == 0 {
+        desktop.refresh(false)?
+        let step = watcher.accept(desktop.scan, settings)?
+        if apply && Bridge.interrupted() == 0 { step.commit(mut desktop, once)? }
+        if once { return std.json.encode_pretty(step) }
+        if persistent {
+            let line = "{\"type\":\"cycle\",\"step\":${std.json.encode(step)}}\n"
+            std.sys.Stdio.write_out(line) catch { std.sys.IoError { .. } => return "" }
+        } else { result.steps.push(step) }
+        if watcher.cycle < count {
+            let _ = take_reply(Bridge.receive(250))?
+            if Bridge.origin() != 0 { break }
+        }
+    }
+    if persistent { return "{\"type\":\"stopped\",\"cycles\":${watcher.cycle},\"revision\":${watcher.cycle}}" }
+    std.json.encode_pretty(result)
+}

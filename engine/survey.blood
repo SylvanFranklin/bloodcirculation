@@ -14,6 +14,7 @@ pub struct Reading {
     pub hidden: bool = false
     pub fullscreen: bool = false
     pub inactive: bool = false
+    pub traits: Option<Traits> = .None
     pub title: Option<str> = .None
     pub document: Option<str> = .None
 }
@@ -26,6 +27,7 @@ pub struct Sample {
     pub bundle: str
     pub status: str = "complete"
     pub focused: u32 = 0
+    pub listed: bool = true
     pub windows: Vec<Reading> = []
 }
 
@@ -59,13 +61,14 @@ pub fn Reading.observed(r: Reading) -> Observed {
 pub fn Survey.probe(scan: Survey, cycle: u64) -> Observation {
     let obs = Observation { cycle, mouse_down: scan.mouse_down, applications: [] }
     for a in scan.apps {
+        if !a.listed { continue }
         if a.status == "unavailable" {
             obs.applications.push(.Unavailable { app: a.id, error: "Accessibility observation unavailable" })
         } else if a.status == "terminated" {
             obs.applications.push(.Terminated(a.id))
         } else {
             let windows: Vec<Observed> = []
-            let focused: Option<Window> = .None
+            let focused: Option<Window> = if a.focused == 0 { .None } else { .Some(Window { app: a.id, window_id: a.focused }) }
             for r in a.windows {
                 if !r.suspended() && r.layer == 0 && r.frame.valid() &&
                     screen_at(scan.screens, r.frame.cx(), r.frame.cy()).is_some() {
@@ -73,7 +76,7 @@ pub fn Survey.probe(scan: Survey, cycle: u64) -> Observation {
                     if a.focused == r.id.window_id { focused = .Some(r.id) }
                 }
             }
-            if !windows.is_empty() {
+            if a.listed {
                 let app = Application { id: a.id, bundle_id: a.bundle.clone() }
                 obs.applications.push(.Complete { app, focused, windows })
             }

@@ -1,0 +1,39 @@
+namespace bloodcirculation
+
+test "scoped watch follows a replacement but never a known sibling and waits eight missing cycles" {
+    let scan = desktop()
+    scan.apps[0].windows.push(mock_read(11, 111))
+    let watcher = Watcher { initial: 101 }
+    let first = watcher.accept(scan, Settings {})?
+    assert first.reconciliation.placements.len() == 1
+    assert first.reconciliation.placements[0].frame == scan.apps[0].windows[0].frame
+    scan.apps[0].windows[0].id = mock_window(11, 121)
+    scan.apps[0].focused = 121
+    let second = watcher.accept(scan, Settings {})?
+    assert second.reconciliation.decisions[0] is .NativeTabReplaced { slot: 1, .. }
+    let _ = scan.apps[0].windows.try_remove(0)
+    for cycle in 1..=8 {
+        let step = watcher.accept(scan, Settings {})?
+        assert step.reconciliation.placements.len() == 1
+        assert step.observation.applications[0] is .Unavailable { .. }
+    }
+    assert watcher.accept(scan, Settings {})?.reconciliation.placements.is_empty()
+}
+
+test "apply once rejects unavailable applications before the first native write" {
+    provide { Bridge } {
+        let backend = Desktop { scan: desktop() }
+        backend.scan.apps[0].status = "unavailable"
+        let watcher = Watcher {}
+        let snapshot = watcher.accept(backend.scan, Settings {})?
+        assert (try snapshot.commit(mut backend, true)).is_err()
+        assert backend.writes == 0
+        backend.scan.apps[0].status = "complete"
+        let next = watcher.accept(backend.scan, Settings {})?
+        next.commit(mut backend, true)?
+        assert backend.writes == 2
+        let third = watcher.accept(backend.scan, Settings {})?
+        third.commit(mut backend, false)?
+        assert backend.writes == 2
+    }
+}
