@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Try bloodcirculation with Spaceman's settings, or return to Spaceman.
+
+Only the current session changes. Neither app's login item is modified.
+"""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def run(*args, **env):
+    result = subprocess.run(args, text=True, capture_output=True, timeout=10,
+                            env={**os.environ, **env})
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or f"{args[0]} failed")
+    return result.stdout.strip()
+
+
+def wait_for(condition, description, seconds=15):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for {description}")
+        time.sleep(.2)
+
+
+class Manager:
+    def __init__(self, name):
+        self.name = name
+        self.support = Path.home() / "Library/Application Support" / name
+        apps = [Path.home() / "Applications", Path("/Applications")]
+        self.app = next((d / f"{name}.app" for d in apps if (d / f"{name}.app").is_dir()),
+                        apps[0] / f"{name}.app")
+        self.cli = self.app / "Contents/MacOS" / name.lower()
+
+    def ctl(self, command):
+        return run(self.cli, "ctl", command)
+
+    def process_running(self):
+        # macOS truncates long process names in pgrep. Ask ps for the executable.
+        processes = run("/bin/ps", "-U", str(os.getuid()), "-o", "comm=")
+        return any(Path(p).name == self.cli.name + "-agent" for p in processes.splitlines())
+
+    def responding(self):
+        if (self.support / "control.sock").is_socket():
+            try:
+                return json.loads(self.ctl("status"))
+            except RuntimeError:
+                pass  # A stale socket can survive a crash.
+        return None
+
+    def status(self):
+        state = self.responding()
+        if state is None and self.process_running():
+            raise RuntimeError(f"{self.name} is running but its control socket is unreachable")
+        return state
+
+    def check_restored(self):
+        ledger = self.support / "parked-windows.json"
+        if ledger.exists() and json.loads(ledger.read_bytes()) != []:
+            raise RuntimeError(f"{self.name} has unrestored windows. Run it alone and pause it again.")
+
+    def stop(self):
+        status = self.status()
+        if status:
+            print(f"Restoring windows and quitting {self.name}…", flush=True)
+            if status["mode"] == "automatic":
+                self.ctl("pause")
+
+            def paused():
+                state = json.loads(self.ctl("status"))
+                return state["mode"] == "paused" and state["busy"] is False
+
+            wait_for(paused, f"{self.name} to restore windows", 30)
+            self.check_restored()
+            self.ctl("quit")
+            wait_for(lambda: not self.process_running() and not self.responding(), f"{self.name} to exit")
+        self.check_restored()
+
+    def start(self):
+        if not self.status():
+            print(f"Opening {self.app}…", flush=True)
+            run("/usr/bin/open", "-g", self.app)
+            wait_for(self.responding, f"{self.name} to start")
+
+        def permitted():
+            return json.loads(self.ctl("settings"))["accessibility"]
+
+        if not permitted():
+            print(f"Allow {self.name} under Privacy & Security → Accessibility within two minutes. "
+                  "Press Ctrl-C to cancel.",
+                  flush=True)
+            self.ctl("open-accessibility")
+            wait_for(permitted, f"Accessibility permission for {self.name}", 120)
+        if json.loads(self.ctl("status"))["mode"] == "paused":
+            # Resume also skips the optional one-time suggested arrangement.
+            self.ctl("resume")
+
+        def ready():
+            state = json.loads(self.ctl("status"))
+            if state["mode"] == "paused" and state["last_error"]:
+                raise RuntimeError(f"{self.name} paused: {state['last_error']}")
+            return state["mode"] == "automatic" and state["busy"] is False
+
+        wait_for(ready, f"{self.name} to start tiling")
+        print(f"{self.name} is tiling. Login items are unchanged.")
+
+
+def sync_config(spaceman, blood, dry_run):
+    # Follow Spaceman's own config path (often a symlink into a dotfiles repo).
+    # Never share a writable config or copy a recovery ledger between managers.
+    original = json.loads(run(spaceman.cli, "config", "show", "--json"))
+    source = Path(original["path"])
+    dest = Path(run(blood.cli, "config", "path"))
+    data = source.read_bytes()
+    print(run(blood.cli, "import-spaceman", "--dry-run", source))
+    candidate = run(blood.cli, "config", "show", "--json", BLOODCIRCULATION_CONFIG=str(source))
+    if json.loads(candidate) != original:
+        raise RuntimeError("The two managers interpret this Spaceman configuration differently")
+    if dest.is_symlink() or (dest.exists() and (not dest.is_file() or dest.samefile(source))):
+        raise RuntimeError(f"Use a separate, regular file for {dest}")
+    if dest.exists() and dest.read_bytes() == data:
+        print("Configuration already matches Spaceman.")
+        return
+    if blood.status():
+        raise RuntimeError("Quit bloodcirculation before refreshing its configuration")
+    if dry_run:
+        print(f"Would copy {source} to {dest}, backing up any previous file.")
+        return
+    if dest.exists():
+        # Stage the validated import on the same volume. Preserve the old file
+        # before the atomic replacement, even if interrupted during the switch.
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            staged = Path(tmp) / "config.toml"
+            run(blood.cli, "import-spaceman", source, BLOODCIRCULATION_CONFIG=str(staged))
+            if staged.read_bytes() != data:
+                raise RuntimeError("Spaceman config changed during import. Retry the switch.")
+            backup = dest.with_name(f"config.toml.{time.time_ns()}.bak")
+            os.link(dest, backup)
+            print(f"Previous bloodcirculation config saved at {backup}")
+            staged.replace(dest)
+    else:
+        print(run(blood.cli, "import-spaceman", source))
+    if dest.read_bytes() != source.read_bytes():
+        raise RuntimeError("Spaceman config changed during import. Retry the switch.")
+
+
+def switch(old, new, dry_run):
+    previous = old.status()
+    current = new.status()
+    if not previous:
+        old.check_restored()
+    if not new.cli.is_file():
+        hint = "Run make install first." if new.name == "bloodcirculation" else "Install Spaceman first."
+        raise RuntimeError(f"Missing {new.app}. {hint}")
+    run("/usr/bin/codesign", "--verify", "--deep", "--strict", new.app)
+    if new.name == "bloodcirculation" and not (current and current["mode"] == "automatic"):
+        sync_config(old, new, dry_run)
+    else:
+        run(new.cli, "config", "check")
+    if dry_run:
+        if previous:
+            print(f"Would pause {old.name}, wait for restoration and quit it.")
+        print(f"Would ensure {new.name} is tiling. Login items would stay unchanged.")
+        return
+
+    old.stop()
+    try:
+        new.start()
+    except (Exception, KeyboardInterrupt):
+        # If the incoming agent did grab any windows, give them back first.
+        # On a failed restore, stop here instead of starting two managers.
+        if current and current["mode"] == "automatic":
+            raise
+        new.stop()
+        if previous and previous["mode"] == "automatic":
+            print(f"Switch failed. Returning to {old.name}…", file=sys.stderr)
+            old.start()
+        raise
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("target", nargs="?", default="status",
+                        choices=("blood", "bloodcirculation", "spaceman", "toggle", "status"))
+    parser.add_argument("--dry-run", action="store_true", help="check without writing or switching")
+    args = parser.parse_args()
+    # Launch Services does not inherit the invoking shell's test overrides.
+    for key in ("SPACEMAN_CONFIG", "SPACEMAN_APPLICATION_SUPPORT", "BLOODCIRCULATION_CONFIG",
+                "BLOODCIRCULATION_APPLICATION_SUPPORT", "BLOODCIRCULATION_MANAGED_DISPLAY"):
+        if os.environ.get(key):
+            raise RuntimeError(f"Unset {key} to switch the desktop apps")
+    spaceman, blood = Manager("Spaceman"), Manager("bloodcirculation")
+    if args.target == "status":
+        for manager in (spaceman, blood):
+            status = manager.status()
+            mode = status["mode"] if status else "stopped"
+            print(f"{manager.name}: {mode}")
+        return
+
+    def perform():
+        target = args.target
+        if target == "toggle":
+            state = blood.status()
+            target = "spaceman" if state and state["mode"] == "automatic" else "blood"
+        old, new = (blood, spaceman) if target == "spaceman" else (spaceman, blood)
+        switch(old, new, args.dry_run)
+
+    if args.dry_run:
+        perform()
+        return
+    with (Path.home() / "Library/Caches/switch-wm.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RuntimeError("A switch is already in progress")
+        perform()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        sys.exit("Switch cancelled.")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"switch-wm: {error}")

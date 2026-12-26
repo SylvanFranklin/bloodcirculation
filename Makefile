@@ -38,6 +38,7 @@ check:
 smoke: app key-test trackpad-test
 	python3 tools/actions.py
 	python3 tools/helpers_test.py
+	python3 tools/switch_wm_test.py
 	python3 tools/agent_test.py
 	python3 tools/agent_test.py --appkit --bundle
 	python3 tools/scenes.py

@@ -65,24 +65,27 @@ build/bloodcirculation --playground general
 ```
 The playground uses sample data. Close it to return to the shell. To inspect the UI without opening a window, run `make scenes` and look in `build/scenes`.
 
-== Bring your settings over
+== Preview your Spaceman settings
 ```sh
 build/bloodcirculation import-spaceman --dry-run
-build/bloodcirculation import-spaceman
-build/bloodcirculation key-plan
 ```
-Import validates and copies the version 1 TOML file, including comments. It checks Spaceman’s Application Support folder first, then `~/.config/spaceman/config.toml`. You can also pass a path. An existing, different configuration is protected. Window state, recovery records and login items stay with the original app.
+For a standalone import, omit `--dry-run`. The importer checks Spaceman’s Application Support folder, then `~/.config/spaceman/config.toml`. It also accepts a path. It preserves comments and refuses to replace a different file. The switch script below handles the import for you.
 
 == Install for your account
 ```sh
 make install
 export PATH="$HOME/.local/bin:$PATH"
 ```
-The installer checks the signature and copies the app to `~/Applications/`. It links the CLI at `~/.local/bin/bloodcirculation` and leaves the agent stopped. The PATH change above lasts for the current shell. For a ZIP of the app, run `make archive`.
+The installer verifies the signature, copies the app to `~/Applications/` and links the CLI at `~/.local/bin/bloodcirculation`. It leaves the agent stopped. If you have no other window manager running, start it with `open "$HOME/Applications/bloodcirculation.app"`. For a ZIP, run `make archive`.
 
-#note[*When you’re ready to switch,* quit Spaceman and wait for its windows to return. Then run `open "$HOME/Applications/bloodcirculation.app"`. Grant this app Accessibility access in System Settings → Privacy & Security. With permission already granted, it can start tiling immediately.]
+== Try bloodcirculation for this session
+```sh
+./scripts/switch-wm blood --dry-run
+./scripts/switch-wm blood
+```
+#note[*To switch back,* run `./scripts/switch-wm spaceman`. Use `./scripts/switch-wm status` to check both apps or `./scripts/switch-wm toggle` to alternate. Login items stay unchanged.]
 
-If the setup tour opens, choose *Skip* to use your existing rules without applying a suggested arrangement. *Arrange & start* moves your open windows once. Check `bloodcirculation ctl status` for `automatic`. For recovery and switching back, see page 4.
+On first launch, allow bloodcirculation under System Settings → Privacy & Security → Accessibility. The script waits up to two minutes and resumes with your own rules. Press Control-C during the prompt to cancel and return to Spaceman. See page 4 for recovery.
 
 #pagebreak()
 #title[02   /   DAILY USE][Windows and workspaces]
@@ -169,11 +172,14 @@ bloodcirculation ctl return-apps-home --dry-run
 ```
 
 == Launcher actions
-In `scripts/` and the app’s `Contents/Resources/Actions/` you’ll find two executable scripts. Point your launcher at them when switching managers. Existing Spaceman actions still target Spaceman.
+The two `bloodcirculation-*.sh` actions live in `scripts/` and the app’s `Contents/Resources/Actions/`. To share launcher shortcuts, send each action to the manager whose `ctl status` reports `automatic`.
 
 *Return apps home* runs `ctl return-apps-home`. It moves eligible open apps to their first unconditional route in one operation. It skips title-specific routes and apps already in place. Preview with `--dry-run`. *Workspace to next display* runs `ctl move-workspace next` and saves the new monitor assignment.
 
-== Pause or switch back
+== Switching and recovery
+With both apps installed, `scripts/switch-wm blood` checks that both CLIs interpret the same Spaceman file identically. It copies the TOML into bloodcirculation’s own folder, saving any differing file there as `config.toml.*.bak`. Returning to Spaceman leaves its settings intact. The script waits for window restoration and exit before opening the other app. If startup fails, it tries to restart the previous manager.
+
+For manual control, use these steps.
 + Run `bloodcirculation ctl pause`. Wait for `ctl status` to show `mode` as `paused` and `busy` as `false`. Check that your parked windows have returned. Use `ctl resume` to continue.
 + To switch back, run `bloodcirculation ctl quit`. Wait for exit before reopening Spaceman. Check both apps’ login items before enabling automatic startup. The `ctl restart` command exits after restoration and leaves relaunch to the caller.
 + If a window is missing, check Accessibility and let the app retry. Keep `parked-windows.json` in place. After a forced exit, relaunch bloodcirculation on its own so it can read pending records. Use `bloodcirculation ctl restore-command-tab` to re-enable the native switcher even if the agent has stopped.
