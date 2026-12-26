@@ -8,7 +8,14 @@ pub struct FocusTarget {
 
 pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: bool) -> FocusTarget {
     let id = source
-    if slot == 0 && !s.state.history_ready {
+    let located = false
+    if slot == 0 && !s.state.history_ready && s.transient.external is .Some(w) &&
+        s.state.physical(w) is .Some(i) && s.state.clients[i].listed() {
+        let d = s.monitor(s.state.clients[i].desk)
+        id = s.state.lanes[d].active
+        located = id != 0
+    }
+    if slot == 0 && !s.state.history_ready && !located {
         // With no recorded workspace, the first directional command
         // recovers focus on the first display that still owns a tile.
         for lane in s.state.lanes {
@@ -22,10 +29,14 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
         return FocusTarget {}
     }
     let pin_away = false
-    if s.state.index(slot) is .Some(i) && s.state.clients[i].mode == .Pin &&
-        !s.state.shown(s.state.clients[i].desk) {
-        pin_away = true
-        if !s.state.history_ready { id = s.state.lanes[s.monitor(s.state.clients[i].desk)].active }
+    if s.state.index(slot) is .Some(i) && s.state.clients[i].mode == .Pin {
+        if !s.state.shown(s.state.clients[i].desk) {
+            pin_away = true
+            if !s.state.history_ready { id = s.state.lanes[s.monitor(s.state.clients[i].desk)].active }
+        } else {
+            let f = s.state.clients[i].target
+            if screen_at(s.screens, f.cx(), f.cy()) is .Some(n) { id = s.state.lanes[n].active }
+        }
     }
     let d = s.monitor(id)
     let origin = s.area(id)
@@ -68,7 +79,7 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
     let other = s.projection(dest)
     let target = neighbor(other, origin, dir, [])
     if target == 0 { target = closest(other, origin) }
-    if target == 0 || s.state.desks[dest].fullscreen { target = s.state.preferred(dest) }
+    if target == 0 { target = s.state.preferred(dest) }
     FocusTarget { desk: dest, slot: target }
 }
 
@@ -81,6 +92,8 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
     if source == dest { return }
     let focus = s.state.focused
     let previous = s.state.previous
+    let empty_choice = s.state.empty_choice
+    let directed = s.state.directed_empty
     let replacement = s.replacement(source, id, s.state.lanes[source].previous)
     let full = s.state.desks[id].fullscreen
     if s.state.per_display && canonical(id) <= 10 {
@@ -103,7 +116,21 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         s.state.lanes[source].previous = 0
         s.show(id, 0, false, true)?
     }
-    if focus != 0 { s.choose(focus, true) }
+    if focus != 0 {
+        s.choose(focus, true)
+        if s.state.index(focus) is .Some(i) && s.state.clients[i].desk == id { s.state.desks[id].last = focus }
+    } else if s.state.focused == 0 {
+        // The old display may have revealed the very window macOS still
+        // reports. Only an explicit empty choice suppresses that focus.
+        if empty_choice || directed {
+            s.state.empty_choice = empty_choice
+            s.state.directed_empty = directed
+        } else if s.transient.external is .Some(w) && s.state.physical(w) is .Some(i) &&
+                  s.state.visible(s.state.clients[i]) {
+            let reported = s.state.clients[i].slot
+            s.state.focus(reported)
+        }
+    }
     // The same workspace kept focus, even when the destination was occupied.
     s.state.previous = previous
 }
@@ -168,6 +195,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             let dest = if s.state.index(picked) is .Some(i) { s.state.clients[i].desk }
                        else { s.resolve(a.desk, s.state.display) }
             s.activate(dest, picked, false, true)?
+            if picked != 0 { s.state.desks[dest].last = picked }
         }
         "back-and-forth" => {
             let prev = s.state.previous
@@ -179,17 +207,25 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             // A move can send the last tile on a display away while its
             // app still owns keyboard focus. Consecutive sends address that
             // same reported window, unless the user chose an empty display.
-            if slot == 0 && !s.state.directed_empty && s.transient.external is .Some(w) &&
+            if slot == 0 && !s.state.empty_choice && !s.state.directed_empty && s.transient.external is .Some(w) &&
                 s.state.physical(w) is .Some(k) && s.state.clients[k].listed() && !s.state.visible(s.state.clients[k]) {
                 slot = s.state.clients[k].slot
             }
+            if slot == 0 && !s.state.empty_choice && !s.state.directed_empty && is_step(a.arg) &&
+                s.transient.external.is_some() && destination(s, a, id, true) == 0 { return }
             let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
             let dest = destination(s, a, s.state.clients[i].desk, true)
             if dest != 0 {
-                if a.follow { s.state.focused = 0 }
-                s.relocate(slot, dest, true)?
-                if a.follow { s.show(dest, slot, false, true)? }
-                else if s.state.shown(dest) { s.choose(slot, true) }
+                let reveal = a.follow && !s.state.shown(dest)
+                if dest != s.state.clients[i].desk {
+                    if reveal { s.state.focused = 0 }
+                    s.relocate(slot, dest, true)?
+                    if s.state.shown(dest) { s.choose(slot, true) }
+                }
+                if reveal {
+                    s.show(dest, slot, false, true)?
+                    s.state.desks[dest].last = slot
+                }
             }
         }
         "move-app" => {
@@ -202,19 +238,23 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             for n in s.state.float_order(0) { slots.push(n) }
             let focused = s.state.focused
             let sending_focus = false
+            let arrived: u64 = 0
             for key in slots {
                 let .Some(i) = s.state.index(key) else { continue }
                 if !std.text.eq_ignore_ascii_case(s.state.clients[i].bundle, a.arg) { continue }
-                if key == focused && s.state.clients[i].mode != .Pin && dest != s.state.clients[i].desk {
+                if dest == s.state.clients[i].desk { continue }
+                if key == focused && s.state.clients[i].mode != .Pin {
                     sending_focus = true
                     s.state.focused = 0
                 }
                 s.relocate(key, dest, true)?
+                if s.state.shown(dest) { s.state.remember_tile(key) }
+                arrived = key
             }
-            if sending_focus {
-                let next = if s.state.shown(dest) { focused } else { s.state.preferred(id) }
-                s.choose(next, false)
-            }
+            // A visible destination brings each arrival forward. Request
+            // only the final focus once the complete batch has landed.
+            if arrived != 0 && s.state.shown(dest) { s.choose(arrived, false) }
+            else if sending_focus { s.handoff(s.state.preferred(id)) }
         }
         "focus" => {
             if is_step(a.arg) {
@@ -240,7 +280,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                 s.state.desks[id].fullscreen = false
                 s.state.desks[id].tree.flip()
             } else {
-                s.state.desks[id].fullscreen = !s.state.desks[id].fullscreen
+                s.state.desks[id].fullscreen = !s.state.desks[id].tree.empty() && !s.state.desks[id].fullscreen
                 if s.state.desks[id].fullscreen { s.raise_slot = slot }
             }
             s.touch()

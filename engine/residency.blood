@@ -4,10 +4,13 @@ pub fn Session.float_window(mut s: Session, slot: u64, pin: bool) fails { Proble
     let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
     let id = s.state.clients[i].desk
     let mode = s.state.clients[i].mode
-    if mode == .Pin && !s.state.shown(id) {
-        let active = s.state.active()
+    if mode == .Pin {
+        let f = s.state.clients[i].target
+        let d = screen_at(s.screens, f.cx(), f.cy()) ?? s.state.display
+        let active = s.state.lanes[d].active
         s.require_desk(active)?
         s.state.clients[i].desk = active
+        s.state.display = d
         id = active
     }
     if mode == .Scratch {
@@ -45,8 +48,11 @@ pub fn Session.hide_scratch(mut s: Session, slot: u64) {
     s.state.scratch.retain { n => n != slot }
     s.state.scratch.push(slot)
     if s.state.focused == slot {
-        let fallback = s.state.preferred(s.state.active())
-        s.choose(fallback, false)
+        let id = s.state.clients[i].desk
+        let tiles = s.state.tiles(id)
+        let favorite = s.state.desks[id].last
+        let fallback = if tiles.contains(favorite) { favorite } else { tiles.get(0) ?? 0 }
+        s.handoff(fallback)
     }
     s.touch()
 }
@@ -60,6 +66,13 @@ pub fn Session.scratchpad(mut s: Session, mark: bool) fails { Problem } {
         let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
         if s.state.clients[i].mode == .Scratch { s.relocate(slot, id, true)?; return }
         let origin = s.state.clients[i].desk
+        if s.state.clients[i].mode == .Pin {
+            let f = s.state.clients[i].target
+            if screen_at(s.screens, f.cx(), f.cy()) is .Some(d) {
+                let shown = s.state.lanes[d].active
+                if shown != 0 { s.state.clients[i].desk = shown }
+            }
+        }
         if s.state.clients[i].mode == .Tile { s.untile(origin, slot) }
         if s.state.desks[origin].last == slot { s.state.desks[origin].last = 0 }
         s.state.clients[i].mode = .Scratch

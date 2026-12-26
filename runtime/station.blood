@@ -123,6 +123,19 @@ pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } 
 }
 
 pub fn Station.perform_with(mut st: Station, action: Action, write: Option<ConfigWrite>) needs { Bridge, Files } fails { Problem } {
+    // A click on a pinned float can precede the next AX observation.
+    // Record the display it is on even if there is no earlier workspace.
+    if action.verb == "back-and-forth" && st.session.state.index(st.session.state.focused) is .Some(i) &&
+        st.session.state.clients[i].mode == .Pin {
+        let f = st.session.state.clients[i].target
+        if screen_at(st.session.screens, f.cx(), f.cy()) is .Some(d) && st.session.state.lanes[d].active != 0 {
+            if st.session.state.history_ready && st.session.state.display != d {
+                st.session.state.previous = st.session.state.active()
+            }
+            st.session.state.display = d
+            st.session.state.history_ready = true
+        }
+    }
     let old = st.begin()
     if (try st.session.execute(action)) is .Err(e) {
         rollback(mut st, move old)

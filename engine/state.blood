@@ -83,6 +83,9 @@ pub struct State {
     pub mru: Vec<u64> = []
     pub tile_mru: Vec<u64> = []
     pub history_ready: bool = false
+    // A chosen empty workspace can leave macOS reporting a window on
+    // another display. Keep it out of subsequent window commands.
+    pub empty_choice: bool = false
     pub directed_empty: bool = false
     pub scratch: Vec<u64> = []
     pub per_display: bool = false
@@ -187,12 +190,13 @@ pub fn State.remember_tile(mut s: State, slot: u64) {
 }
 
 pub fn State.focus(mut s: State, slot: u64) {
+    s.empty_choice = false
     s.directed_empty = false
     if slot == 0 { s.focused = 0; return }
     let .Some(i) = s.index(slot) else { return }
     let id = s.clients[i].desk
     if !s.visible(s.clients[i]) { return }
-    if s.clients[i].mode != .Pin && s.clients[i].mode != .Scratch {
+    if s.clients[i].mode != .Scratch && (s.clients[i].mode != .Pin || s.shown(id)) {
         if id != s.active() && s.active() != 0 && s.history_ready { s.previous = s.active() }
         s.history_ready = true
         for j in 0..s.lanes.len() { if s.lanes[j].active == id { s.display = j; break } }

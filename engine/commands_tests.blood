@@ -107,3 +107,61 @@ test "a local slot target prefers the focused display's own number" {
     s.act("switch-target 1 --window 1")?
     assert s.state.focused == 1
 }
+
+test "moving an application to an open desktop preserves arrival order and the last focus" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    for id in 1..=4 {
+        example_add(mut s, id, if id == 4 { 6 } else { 1 }, .Tile)
+        s.state.clients[id - 1].bundle = "sample.app"
+    }
+    s.arrange()
+    s.state.focus(1)
+    assert s.state.tiles(1) == [1, 3, 2]
+    s.act("move-app sample.app 6")?
+    assert s.state.focused == 2 && s.state.active() == 6
+    assert s.state.tiles(1).is_empty()
+    assert s.state.tiles(6) == [4, 1, 3, 2]
+    assert s.state.tile_mru == [2, 3, 1]
+    s.act("move-app sample.app 6")?
+    assert s.state.focused == 2
+    s.state.validate()?
+}
+
+test "resized columns share the canvas with an arriving window" {
+    let s = new_session(parse_config("version=1\n[settings]\nlayout='columns'")?, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    example_add(mut s, 3, 6, .Tile)
+    s.state.focus(1)
+    s.act("resize width 900")?
+    s.act("switch 6")?
+    s.act("move 1")?
+    assert s.state.clients[0].target.width == 600
+    assert s.state.clients[1].target.width == 360
+    assert s.state.clients[2].target.width == 480
+    s.state.validate()?
+}
+
+test "a chosen empty workspace never moves the stale focused window" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    example_add(mut s, 1, 6, .Tile)
+    s.state.focus(1)
+    s.state.history_ready = false
+    s.transient.external = .Some(example_window(1))
+    s.act("switch 2")?
+    assert s.state.empty_choice && s.state.focused == 0
+    assert s.state.previous == 1
+    s.act("move-workspace next")?
+    assert (try s.act("move 3")).is_err()
+    assert s.state.clients[0].desk == 6
+    s.state.validate()?
+}
+
+test "fullscreen is reset when only a float remains" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Float)
+    s.state.focus(1)
+    s.act("fullscreen")?
+    assert !s.state.desks[1].fullscreen
+    s.state.validate()?
+}

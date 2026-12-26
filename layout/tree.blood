@@ -185,8 +185,9 @@ pub fn Layout.insert(mut t: Layout, id: u64, anchor: u64, dwindle: bool, area: R
             target = t.nodes[target].first
         }
         if !dwindle {
-            let i = t.allocate(Node { slot: id })
-            t.link(0, target, i)
+            // Explicit resizes store sibling weights in points. Use the
+            // same scale when appending a window from a different desk.
+            sibling(mut t, 0, target, id)
             return
         }
     }

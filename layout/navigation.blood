@@ -71,8 +71,8 @@ pub fn closest(tiles: [SlotFrame], r: Rect) -> u64 {
     let best: u64 = 0
     let dist = std.i64.MAX
     for item in tiles {
-        let dx = item.value.cx() - r.cx()
-        let dy = item.value.cy() - r.cy()
+        let dx = 2 * (item.value.x - r.x) + item.value.width - r.width
+        let dy = 2 * (item.value.y - r.y) + item.value.height - r.height
         let d = dx * dx + dy * dy
         if d < dist { best = item.key; dist = d }
     }

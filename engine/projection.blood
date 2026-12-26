@@ -115,6 +115,16 @@ pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
     s.transient.focus_until = s.now + 350
 }
 
+// A handoff after hiding a window does not count as a workspace visit.
+// In particular it cannot seed the first back-and-forth destination.
+pub fn Session.handoff(mut s: Session, slot: u64) {
+    let ready = s.state.history_ready
+    let previous = s.state.previous
+    s.choose(slot, false)
+    s.state.history_ready = ready
+    s.state.previous = previous
+}
+
 pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {
     s.require_desk(id)?
     let d = s.monitor(id)
@@ -137,11 +147,17 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
         s.state.lanes[d].active = id
     } else if current == id && cycle && chosen == 0 {
         let tiles = s.state.tiles(id)
-        if !tiles.is_empty() { chosen = next_member(tiles, s.state.focused, false, true) }
+        if !tiles.is_empty() {
+            let favorite = s.state.desks[id].last
+            chosen = if !tiles.contains(s.state.focused) && tiles.contains(favorite) { favorite }
+                     else { next_member(tiles, s.state.focused, false, true) }
+            if chosen != s.state.focused { s.state.desks[id].last = chosen }
+        }
     }
-    if current != 0 && current != id && (s.state.history_ready || old == current) {
-        s.state.previous = current
-    }
+    if !s.state.history_ready {
+        let prior = s.state.lanes[d].previous
+        if prior != id { s.state.previous = prior }
+    } else if current != 0 && current != id { s.state.previous = current }
     s.state.history_ready = true
     s.state.display = d
     s.state.desks[id].last_shown = s.state.revision + 1
@@ -180,7 +196,13 @@ pub fn Session.activate(mut s: Session, id: u64, target: u64, cycle: bool, expli
             s.launch_id = id
         }
     }
+    let directed = s.state.directed_empty
     s.show(id, choice, cycle, explicit)?
+    if s.state.focused == 0 && s.transient.external is .Some(w) &&
+        s.state.physical(w) is .Some(i) && s.state.visible(s.state.clients[i]) && s.state.clients[i].desk != id {
+        s.state.empty_choice = true
+        s.state.directed_empty = directed || s.state.per_display
+    }
 }
 
 pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fails { Problem } {
@@ -211,15 +233,17 @@ pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fail
         s.tile(dest, slot)
         s.state.desks[dest].last_tile = last
     }
-    else if s.monitor(source) != s.monitor(dest) && (mode != .Pin || s.state.shown(dest)) {
-        let area = s.area(dest)
+    else if mode != .Pin || s.state.shown(dest) {
         let old = s.state.clients[i].floating
         let size = if old.valid() { old } else { s.state.clients[i].frame }
-        s.state.clients[i].floating = size.translated(s.area(source), area)
+        let screen = screen_at(s.screens, size.cx(), size.cy()) ?? s.monitor(source)
+        if screen != s.monitor(dest) {
+            s.state.clients[i].floating = size.translated(s.screens[screen].display.frame, s.area(dest))
+        }
     }
     if s.state.focused == slot && !s.state.shown(dest) && s.state.clients[i].mode != .Pin {
         let fallback = s.state.preferred(source)
-        s.choose(fallback, false)
+        s.handoff(fallback)
     }
     s.touch()
 }
