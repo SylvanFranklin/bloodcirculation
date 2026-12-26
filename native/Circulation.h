@@ -46,3 +46,21 @@ NSString *BCSurvey(BOOL interactive, BOOL probe);
 NSString *BCApply(NSArray *motions);
 NSString *BCFocus(BCDict request);
 NSString *BCDetach(BCDict window);
+
+NSString *BCKeyName(CGKeyCode code, BOOL shifted);
+BOOL BCEnablePointer(void);
+void BCDisablePointer(void);
+void BCApplyInputState(BCDict model);
+void BCReleaseCommandTab(void);
+void BCSecureInputNotice(void);
+void BCSetConfigWatch(NSString *path);
+
+void BCShowOverlay(NSNumber *slot);
+BOOL BCPointerInPanels(void);
+void BCSwitchKey(NSString *key);
+BOOL BCSwitchActive(void);
+BOOL BCRecording(void);
+void BCRecordKey(unsigned short code, unsigned mask);
+void BCPreview(BCDict frame);
+void BCScrub(BCDict note);
+void BCSuspendHotkeys(BOOL suspend);

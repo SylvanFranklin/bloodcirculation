@@ -65,25 +65,38 @@ pub fn Station.focus(mut st: Station) needs { Bridge } fails { Problem } {
     st.backend.focus(request)?
 }
 
-pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } fails { Problem } {
-    let before = st.session.state.clone()
-    let prior = st.session.launch_id
-    let pending = st.session.launch_bundle.clone()
-    let at = st.session.launch_at
+pub struct Checkpoint {
+    pub state: State
+    pub launch_id: u64
+    pub launch_at: u64
+    pub launch_bundle: str
+}
+
+pub fn Station.begin(st: Station) -> Checkpoint {
+    Checkpoint { state: st.session.state.clone(), launch_id: st.session.launch_id, launch_at: st.session.launch_at,
+                 launch_bundle: st.session.launch_bundle.clone() }
+}
+
+priv fn rollback(mut st: Station, move old: Checkpoint) {
+    st.session.state = move old.state
+    st.session.launch_id = old.launch_id
+    st.session.launch_bundle = move old.launch_bundle
+    st.session.launch_at = old.launch_at
+    st.session.warp = false
+    st.session.raise_slot = 0
+}
+
+pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Files } fails { Problem } {
     let outcome = try {
-        st.session.execute(action)?
+        st.session.state.validate()?
         st.present(true)?
         st.session.persist(st.dir)?
     }
     if outcome is .Err(e) {
         // A missing reveal acknowledgement never authorizes hiding the
         // outgoing workspace. Re-park any partial arrivals at their old desks.
-        st.session.state = move before
-        st.session.launch_id = prior
-        st.session.launch_bundle = move pending
-        st.session.launch_at = at
+        rollback(mut st, move old)
         st.session.dirty = true
-        st.session.warp = false
         st.session.raise_slot = st.session.state.focused
         st.session.arrange()
         let _ = try st.present(false)
@@ -91,8 +104,26 @@ pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } 
         fail problem(e.message)
     }
     st.focus()?
-    if st.session.launch_id != 0 && (prior != st.session.launch_id || st.session.launch_at != at) &&
+    if st.session.launch_id != 0 && (old.launch_id != st.session.launch_id || st.session.launch_at != old.launch_at) &&
         st.backend.live { let _ = native("launch", st.session.launch_bundle)? }
+}
+
+pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } fails { Problem } {
+    let old = st.begin()
+    if (try st.session.execute(action)) is .Err(e) {
+        rollback(mut st, move old)
+        fail problem(e.message)
+    }
+    st.finish(move old)?
+}
+
+pub fn Station.pointer(mut st: Station, g: Gesture) needs { Bridge, Files } fails { Problem } {
+    let old = st.begin()
+    if (try st.session.interact(g)) is .Err(e) {
+        rollback(mut st, move old)
+        fail problem(e.message)
+    }
+    st.finish(move old)?
 }
 
 pub fn Station.command(mut st: Station, raw: str) needs { Bridge, Files } fails { Problem } {

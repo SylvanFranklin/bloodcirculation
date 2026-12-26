@@ -28,7 +28,7 @@ pub fn Session.resume_workspace(mut s: Session, dir: str, ignore: bool) needs { 
         }
         let screens = s.screens.clone()
         s.set_screens(screens)?
-        if !s.config.lab("scratchpad") { s.release_scratchpad()? }
+        s.release_scratchpad()?
         for i in 1..=LAST_DESK {
             if s.state.desks[i].fullscreen && s.state.tiles(i).is_empty() { s.state.desks[i].fullscreen = false }
         }

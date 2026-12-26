@@ -31,3 +31,29 @@ test "agent resumes after recovery and invalid hot reload retains the prior sett
         assert a.finished
     }
 }
+
+test "presentation filters live metadata and pointer cancellation restores adjusted siblings" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-preview")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        scan.apps[0].windows[0].title = .Some("restricted-window-field")
+        let st = simulated(dir, move scan, Config {})?
+        let a = Agent { st, config_path: "$dir/config.toml", journal: Journal { path: "$dir/journal.jsonl" }, automatic: true }
+        a.st.present(false)?
+        let view = a.view()
+        assert !std.json.encode(view).contains("restricted-window-field")
+        assert view.cards.len() == 10 && view.cards[0].slots == [1, 2] && view.cards[1].first_empty
+        let before = a.st.backend.scan.apps[1].windows[0].frame
+        a.gesture(Gesture { kind: "preview", slot: 1, x: 1060, y: 440 })?
+        assert a.previewing && a.st.backend.scan.apps[1].windows[0].frame != before
+        assert a.st.session.state.tiles(1) == [1, 2]
+        a.gesture(Gesture { kind: "cancel", slot: 1 })?
+        assert !a.previewing && a.st.backend.scan.apps[1].windows[0].frame == before
+        a.gesture(Gesture { kind: "overlay", slot: 2, action: "pin" })?
+        a.gesture(Gesture { kind: "select", desk: 2 })?
+        assert a.view().cards[1].slots == [2]
+        a.st.session.state.validate()?
+    }
+}

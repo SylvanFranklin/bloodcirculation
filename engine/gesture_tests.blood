@@ -1,0 +1,51 @@
+namespace bloodcirculation
+
+test "pointer preview has no side effects and drag commits on the display under release" {
+    let s = new_session(Config {}, test_screens(), 2000)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    example_add(mut s, 3, 6, .Tile)
+    s.arrange()
+    s.state.focus(1)
+    let g = Gesture { kind: "drop", slot: 1, x: 1100, y: 500 }
+    let preview = s.preview(g)?
+    assert preview.tiles(1) == [2, 1] && s.state.tiles(1) == [1, 2]
+    s.interact(g)?
+    assert s.state.tiles(1) == [2, 1]
+    g.x = -180
+    g.y = 560
+    s.interact(g)?
+    assert s.state.tiles(6) == [3, 1] && s.state.active() == 6
+    s.state.validate()?
+    g.kind = "size"
+    g.frame = rect(-1100, 42, 1100, 1280)
+    s.interact(g)?
+    assert s.state.clients[0].target.width == 1100
+    s.state.validate()?
+}
+
+test "portrait top and bottom docking, arming, corner precedence and swipe clipping" {
+    let r = rect(0, 32, 900, 1200)
+    let drag = Gesture { kind: "drop", x: 0, y: 0, path: rect(0, 0, 44, 810) }
+    assert drop_band(r, drag) == ""
+    drag.path = rect(0, 0, 810, 810)
+    assert drop_band(r, drag) == "left"
+    drag.x = 400
+    assert drop_band(r, drag) == "up"
+    drag.y = 1234
+    assert drop_band(r, drag) == "down"
+    let s = new_session(Config {}, test_screens(), 2000)?
+    example_add(mut s, 1, 2, .Tile)
+    example_add(mut s, 2, 4, .Tile)
+    let g = Gesture { kind: "swipe", x: 420, y: 440, amount: -5000 }
+    assert s.swipe(g) == 1
+    g.amount = 5000
+    assert s.swipe(g) == 2
+    s.config.labs.insert("swipe_scrub", true)
+    assert s.swipe(g) == 4
+    g.amount = 1499
+    assert s.swipe(g) == 1
+    g.amount = 1500
+    s.interact(g)?
+    assert s.state.active() == 2
+}

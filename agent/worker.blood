@@ -25,7 +25,7 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails
 
 pub fn Agent.publish(mut a: Agent) needs { Bridge } {
     if !a.dirty_ui { return }
-    if a.st.backend.live { let _ = try native("state", std.json.encode(a.settings())) }
+    if a.st.backend.live { let _ = try native("state", std.json.encode(a.view())) }
     a.ui_revision = a.st.session.state.revision
     a.mode_changed = false
     a.dirty_ui = false
@@ -54,6 +54,11 @@ priv fn receive(mut a: Agent) needs { Files, Bridge } fails { Problem } {
     if origin == 0 { return }
     if origin == 3 {
         if a.automatic { a.next_survey = std.num.min(a.next_survey, a.st.session.now + 8) }
+        return
+    }
+    if origin == 4 || origin == 7 {
+        let g: Gesture = std.json.decode(line) catch { std.json.Bad { .. } => fail problem("invalid pointer event") }
+        a.gesture(g)?
         return
     }
     if origin == 5 { a.system_event(line)?; return }

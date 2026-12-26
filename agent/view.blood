@@ -1,0 +1,112 @@
+namespace bloodcirculation
+
+// The UI uses a projection, never a Survey. Configuration matchers are
+// explicitly supplied by the user; live window titles stay on the worker.
+@derive(std.Json)
+pub struct WindowItem {
+    pub slot: u64
+    pub window: Window
+    pub bundle: str
+    pub desk: u64
+    pub display: u64
+    pub mode: Residence
+    pub shown: bool
+    pub blocked: bool
+    pub frame: Rect
+    pub target: Rect
+}
+
+@derive(std.Json)
+pub struct WorkspaceItem {
+    pub id: u64
+    pub name: str
+    pub display: u64
+    pub visible: bool
+    pub occupied: bool
+    pub first_empty: bool
+    pub fullscreen: bool
+    pub vertical: bool
+    pub layout: Vec<Rect>
+    pub slots: Vec<u64>
+    pub monitor: str
+    pub launch: str
+}
+
+@derive(std.Json)
+pub struct Presentation {
+    pub status: Status
+    pub agent: AgentSettings
+    pub prefs: Settings
+    pub labs: Map<str, bool>
+    pub modifier: u64
+    pub keep_visible: bool
+    pub shortcuts: Shortcuts
+    pub bindings: Vec<Shortcut>
+    pub rules: Vec<Rule>
+    pub assignments: Vec<Assignment>
+    pub config_path: str
+    pub config_ok: bool
+    pub config_stamp: u64
+    pub screens: Vec<Screen>
+    pub cards: Vec<WorkspaceItem> = []
+    pub clients: Vec<WindowItem> = []
+    pub active: u64
+    pub display: u64
+    pub focused: u64
+    pub mru: Vec<u64>
+    pub secure_input: bool
+    pub secure_app: str
+    pub show_hud: bool
+    pub recent: Vec<str> = []
+    pub parked: u64
+    pub failures: u64
+    pub revision: u64
+}
+
+pub fn Agent.view(a: Agent) -> Presentation {
+    let s = a.st.session
+    let cfg = s.config
+    let out = Presentation {
+        status: a.status(), agent: a.settings(), prefs: cfg.settings.clone(), labs: cfg.labs.clone(),
+        config_path: a.config_path.clone(), config_ok: a.config_ok, config_stamp: a.config_time,
+        modifier: cfg.shortcuts.base() ?? 1, keep_visible: cfg.shortcuts.option_click_keep_visible ?? true,
+        shortcuts: cfg.shortcuts.clone(), bindings: cfg.plan() ?? [], rules: cfg.rules.clone(),
+        assignments: cfg.workspaces.clone(), screens: s.screens.clone(), active: s.state.active(),
+        focused: s.state.focused, display: s.state.display, mru: s.state.mru.clone(),
+        secure_input: a.secure_logged, secure_app: a.sys.secure_app.clone(), show_hud: a.show_hud,
+        parked: a.st.ledger.entries.len(), failures: a.st.failures, revision: s.state.revision
+    }
+    if cfg.lab("activity") { out.recent = a.journal.recent.clone() }
+    for d in 0..s.screens.len() {
+        let empty = true
+        let order = s.ordered(d, false)
+        for id in order {
+            let summary = s.summary(id)
+            let visible = s.state.lanes[d].active == id
+            let occupied = s.state.occupied(id)
+            let first_empty = !occupied && empty
+            if first_empty { empty = false }
+            let slots = s.state.cycle_order(id)
+            slots.retain { slot =>
+                if s.state.index(slot) is .Some(i) { s.state.clients[i].mode != .Pin } else { false }
+            }
+            for c in s.state.clients {
+                if s.monitor(c.desk) == d && visible && s.state.visible(c) &&
+                   (c.mode == .Pin || c.mode == .Scratch) { slots.push(c.slot) }
+            }
+            let monitor = s.state.desks[id].monitor.clone()
+            let target = if monitor.is_empty() { cfg.monitor(id) } else { monitor }
+            out.cards.push(WorkspaceItem { id, name: label(id), display: d, visible, occupied, first_empty,
+                fullscreen: summary.fullscreen_layout, vertical: summary.axis == "vertical",
+                layout: summary.layout.clone(), slots, monitor: target, launch: cfg.launch(id) })
+        }
+    }
+    for c in s.state.clients {
+        if c.suspended { continue }
+        let shown = s.state.visible(c)
+        let frame = if shown || !c.target.valid() { c.frame } else { c.target }
+        out.clients.push(WindowItem { slot: c.slot, window: c.window, bundle: c.bundle.clone(), desk: c.desk,
+            display: s.monitor(c.desk), mode: c.mode, shown, blocked: c.rule.floating, frame, target: c.target })
+    }
+    out
+}

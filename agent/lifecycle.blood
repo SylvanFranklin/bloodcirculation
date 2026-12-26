@@ -7,6 +7,7 @@ pub struct SystemInfo {
     pub secure_pid: i32 = 0
     pub secure_app: str = ""
     pub other: str = ""
+    pub legacy_dir: str = ""
     pub login: str = "unavailable"
     pub option_symbols: bool = false
     pub reduce_motion: bool = false
@@ -64,11 +65,17 @@ pub struct Agent {
     pub sim_time: u64 = 0
     pub ui_revision: u64 = 0
     pub last_action: u64 = 0
+    pub previewing: bool = false
+    pub preview_target: Rect = empty_rect()
 }
 
 pub fn SystemInfo.read() -> SystemInfo needs { Bridge } fails { Problem } {
     let text = native("system", "")?
-    std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid system information") }
+    let info: SystemInfo = std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid system information") }
+    if info.other == "Spaceman" && !info.legacy_dir.is_empty() &&
+        (try request_at(info.legacy_dir, "status")) is .Ok(old) &&
+        field_json(old, "busy") == "false" && field_json(old, "mode") == "\"paused\"" { info.other = "" }
+    info
 }
 
 pub fn connected_screens() -> Vec<Screen> needs { Bridge } fails { Problem } {
@@ -102,7 +109,19 @@ pub fn Agent.warn(mut a: Agent, diagnostic: str) needs { Files } {
 pub fn Config.plan(c: Config) -> Vec<Shortcut> fails { Problem } {
     let enabled: Vec<u64> = []
     for id in 11..=LAST_LETTER { if c.enabled(id) { enabled.push(id) } }
-    c.shortcuts.plan(enabled, c.lab("scratchpad"))?
+    let plan = c.shortcuts.plan(enabled, c.lab("scratchpad"))?
+    plan.retain { key =>
+        if (try parse_action(key.command, false)) is .Ok(act) { act.desk == 0 || c.enabled(act.desk) }
+        else { key.command == "none" }
+    }
+    plan
+}
+
+pub fn key_report(c: Config) -> str needs { Bridge } fails { Problem } {
+    let keys = c.plan()?
+    let input = "{\"keys\":${std.json.encode(keys)}}"
+    let plan = native("key-plan", input)?
+    std.json.format_pretty(plan) ?? plan
 }
 
 pub fn Agent.register(mut a: Agent) needs { Bridge } fails { Problem } {
@@ -127,6 +146,7 @@ pub fn Agent.disable(mut a: Agent) needs { Bridge } {
 pub fn Agent.pause(mut a: Agent, manual: bool) needs { Bridge } {
     if manual { a.manually_paused = true }
     a.disable()
+    let _ = try a.st.session.release_scratchpad()
     a.restoring = !a.st.ledger.entries.is_empty()
     a.next_restore = 0
     a.remember_at = 0

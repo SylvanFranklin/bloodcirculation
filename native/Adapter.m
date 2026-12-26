@@ -117,7 +117,7 @@ static NSString *systemInfo(void) {
     __block BCDict info;
     BCMainSync(^{
         info = @{@"accessibility":BCB(AXIsProcessTrusted()), @"secure":BCB(IsSecureEventInputEnabled()),
-                 @"other":otherManager(), @"login":BCLogin(), @"option_symbols":BCB(BCOptionSymbols()),
+                 @"other":otherManager(), @"legacy_dir":[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Spaceman"], @"login":BCLogin(), @"option_symbols":BCB(BCOptionSymbols()),
                  @"reduce_motion":BCB(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)};
     });
     return BCJSON(info);

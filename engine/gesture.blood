@@ -1,0 +1,192 @@
+namespace bloodcirculation
+
+// A pointer report contains a server ID and geometry, never an AX reference.
+// path is the bounding rectangle swept by the pointer since mouse-down.
+@derive(std.Json)
+pub struct Gesture {
+    pub kind: str
+    pub action: str = ""
+    pub slot: u64 = 0
+    pub window: u32 = 0
+    pub desk: u64 = 0
+    pub x: i64 = 0
+    pub y: i64 = 0
+    pub amount: i64 = 0
+    pub frame: Rect = empty_rect()
+    pub path: Rect = empty_rect()
+}
+
+pub fn State.subject(state: State, g: Gesture) -> u64 {
+    if g.slot != 0 { return g.slot }
+    for c in state.clients { if c.window.window_id == g.window { return c.slot } }
+    0
+}
+
+pub fn drop_band(usable: Rect, g: Gesture) -> str {
+    let x = std.num.min(64, usable.width / 6)
+    let y = std.num.min(64, usable.height / 6)
+    if g.x < usable.x + x {
+        if !g.path.valid() || g.path.right() > usable.x + x { return "left" }
+        return ""
+    }
+    if g.x >= usable.right() - x {
+        if !g.path.valid() || g.path.x < usable.right() - x { return "right" }
+        return ""
+    }
+    if usable.height <= usable.width { return "" }
+    if g.y < usable.y + y && (!g.path.valid() || g.path.bottom() > usable.y + y) { return "up" }
+    if g.y >= usable.bottom() - y && (!g.path.valid() || g.path.y < usable.bottom() - y) { return "down" }
+    ""
+}
+
+priv fn split_side(r: Rect, x: i64, y: i64) -> str {
+    let lengths = [x - r.x, r.right() - x, y - r.y, r.bottom() - y]
+    let directions = ["left", "right", "up", "down"]
+    let min = std.i64.MAX
+    let dir = ""
+    for j in 0..4 {
+        let extent = if j < 2 { r.width } else { r.height }
+        if lengths[j] <= extent / 4 && lengths[j] < min {
+            min = lengths[j]
+            dir = directions[j].clone()
+        }
+    }
+    dir
+}
+
+priv fn drag_tile(mut s: Session, slot: u64, from: u64, dest: u64, g: Gesture) fails { Problem } {
+    if from == dest && s.state.desks[from].fullscreen { return }
+    let canvas = s.canvas(dest)
+    let edge = drop_band(s.config.settings.spacing().usable(s.area(dest)), g)
+    let targets = s.projection(dest)
+    let anchor: u64 = 0
+    let side = ""
+    for r in targets {
+        if r.key != slot && r.value.inside(g.x, g.y) {
+            anchor = r.key
+            side = split_side(r.value, g.x, g.y)
+            break
+        }
+    }
+    if dest != from { s.relocate(slot, dest, true)? }
+    if !s.state.desks[dest].fullscreen {
+        if !edge.is_empty() && s.state.desks[dest].tree.count() > 1 {
+            let _ = s.state.desks[dest].tree.dock(slot, edge, canvas)
+        } else if anchor != 0 {
+            if side.is_empty() && dest == from {
+                let _ = s.state.desks[dest].tree.swap_slots(slot, anchor)
+            } else {
+                let _ = s.state.desks[dest].tree.beside(slot, anchor, if side.is_empty() { "right" } else { side }, canvas)
+            }
+        }
+    }
+    s.choose(slot, false)
+    s.touch()
+}
+
+pub fn Session.drag(mut s: Session, g: Gesture) fails { Problem } {
+    let slot = s.state.subject(g)
+    let .Some(i) = s.state.index(slot) else { fail problem("dragged window is unavailable") }
+    let from = s.state.clients[i].desk
+    if !s.state.visible(s.state.clients[i]) { return }
+    if s.state.clients[i].mode != .Tile {
+        if !g.frame.valid() { return }
+        let d = screen_at(s.screens, g.frame.cx(), g.frame.cy()) ?? s.monitor(from)
+        let dest = s.state.lanes[d].active
+        if dest != from && dest != 0 && s.state.clients[i].mode == .Float { s.relocate(slot, dest, true)? }
+        s.state.clients[i].floating = g.frame
+        s.touch()
+    } else if g.kind == "size" {
+        if s.state.desks[from].fullscreen || !g.frame.valid() { return }
+        let actual = s.config.settings.spacing().expand(g.frame)
+        let canvas = s.canvas(from)
+        let limits = s.minimums(from)
+        if s.state.desks[from].tree.drag_size(slot, actual, canvas, limits) { s.touch() }
+    } else if screen_at(s.screens, g.x, g.y) is .Some(d) {
+        let dest = s.state.lanes[d].active
+        if dest == 0 { return }
+        drag_tile(mut s, slot, from, dest, g)?
+    }
+    s.arrange()
+}
+
+pub fn Session.preview(s: Session, g: Gesture) -> State fails { Problem } {
+    let clone = Session { state: s.state.clone(), config: s.config.clone(), screens: s.screens.clone(), now: s.now }
+    clone.drag(g)?
+    clone.state
+}
+
+// Resolve a bounded trackpad displacement in ten-thousandths of its width.
+// Positive means next after applying the user's live natural-scrolling choice.
+pub fn Session.swipe(s: Session, g: Gesture) -> u64 {
+    if !s.config.settings.trackpad_swipe { return 0 }
+    let .Some(display) = screen_at(s.screens, g.x, g.y) else { return 0 }
+    let active = s.state.lanes[display].active
+    let available = s.ordered(display, true)
+    if available.is_empty() { return 0 }
+    let .Some(i) = available.find_index({ n => n == active }) else { return 0 }
+    let threshold = s.config.settings.trackpad_swipe_threshold * 100
+    let distance = std.num.clamp(g.amount, -10000, 10000)
+    let steps = if s.config.lab("swipe_scrub") { (distance.abs() + threshold) / (2 * threshold) }
+                else if distance.abs() >= threshold { 1 } else { 0 }
+    let n = i.to_i64() + (if distance < 0 { -steps } else { steps })
+    available[std.num.clamp(n, 0, available.len().to_i64() - 1).to_u64()]
+}
+
+pub fn Session.interact(mut s: Session, g: Gesture) fails { Problem } {
+    if g.kind == "drop" || g.kind == "size" { s.drag(g)?; return }
+    if g.kind == "swipe" || g.kind == "select" {
+        let dest = if g.kind == "swipe" { s.swipe(g) } else { g.desk }
+        if dest == 0 || (g.kind == "swipe" && s.state.shown(dest)) { return }
+        s.require_desk(dest)?
+        s.activate(dest, 0, false, false)?
+        s.arrange()
+        return
+    }
+    let slot = s.state.subject(g)
+    let .Some(i) = s.state.index(slot) else { fail problem("window is unavailable") }
+    let id = s.state.clients[i].desk
+    let visible = s.state.visible(s.state.clients[i])
+    if g.kind == "hover" {
+        if s.config.lab("focus_follows_mouse") && s.state.clients[i].mode == .Tile && visible &&
+           s.state.focused != slot && s.now >= s.transient.focus_until {
+            s.choose(slot, false)
+            s.touch()
+        }
+        return
+    }
+    if g.kind == "visit" {
+        if s.state.clients[i].mode == .Scratch {
+            if !s.state.clients[i].scratch_shown {
+                s.state.scratch.retain { item => item != slot }
+                s.state.scratch.insert(0, slot) ?? ()
+                s.scratchpad(false)?
+            }
+            s.choose(slot, false)
+        } else if s.state.clients[i].mode == .Pin { s.choose(slot, false) }
+        else { s.show(id, slot, false, false)? }
+    } else if g.kind == "bring" || g.kind == "place" {
+        let target = if g.desk == 0 { s.state.active() } else { g.desk }
+        if s.state.clients[i].mode == .Pin { s.float_window(slot, true)? }
+        s.relocate(slot, target, true)?
+        let tile = s.state.clients[i].mode == .Tile
+        if (g.action == "float" && tile) || (g.action == "tile" && !tile) { s.float_window(slot, false)? }
+        if g.kind == "bring" { s.show(target, slot, false, false)? }
+    } else if g.kind == "overlay" || g.kind == "toggle" {
+        if !visible { fail problem("show this workspace first") }
+        if g.action == "move" { s.relocate(slot, g.desk, true)? }
+        else if g.action == "float" || g.action == "pin" { s.float_window(slot, g.action == "pin")? }
+        else if g.action == "fullscreen" && s.state.clients[i].mode == .Tile {
+            s.state.desks[id].fullscreen = !s.state.desks[id].fullscreen
+            s.state.desks[id].last_tile = slot
+            s.raise_slot = slot
+        } else if is_direction(g.action) && !s.state.desks[id].fullscreen {
+            let dest = s.direction(id, slot, g.action, false)
+            if dest.desk == id { let _ = s.state.desks[id].tree.swap_slots(slot, dest.slot) }
+        } else { fail problem("unsupported window action") }
+        if g.kind == "overlay" && g.action != "fullscreen" { s.raise_slot = 0 }
+        s.warp = false
+    } else { fail problem("unsupported gesture") }
+    s.touch()
+    s.arrange()
+}

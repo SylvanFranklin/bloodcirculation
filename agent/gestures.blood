@@ -1,0 +1,62 @@
+namespace bloodcirculation
+
+pub fn Agent.clear_preview(mut a: Agent) needs { Bridge } {
+    if a.previewing && a.st.backend.live { let _ = try native("preview", "null") }
+    a.previewing = false
+    a.preview_target = empty_rect()
+}
+
+priv fn preview(mut a: Agent, g: Gesture) needs { Bridge } fails { Problem } {
+    let slot = a.st.session.state.subject(g)
+    let .Some(i) = a.st.session.state.index(slot) else { return }
+    if a.st.session.state.clients[i].mode != .Tile { return }
+    let staged = a.st.session.preview(g)?
+    let frame = staged.clients[i].target
+    if frame == a.preview_target { return }
+    let updates: Vec<Motion> = []
+    for c in staged.clients {
+        if c.slot == slot || c.mode != .Tile || !staged.visible(c) || !c.target.valid() { continue }
+        let .Some((app, j)) = a.st.backend.scan.locate(c.window) else { continue }
+        if a.st.backend.scan.apps[app].status != "complete" { continue }
+        if a.st.backend.scan.apps[app].windows[j].frame.near(c.target, 2) { continue }
+        updates.push(Motion { id: c.window, frame: c.target, operation: .Preview, resize: c.resizable })
+    }
+    a.previewing = true
+    a.preview_target = frame
+    if a.st.backend.live { let _ = native("preview", std.json.encode(frame))? }
+    let _ = a.st.backend.apply(updates)?
+}
+
+pub fn Agent.gesture(mut a: Agent, g: Gesture) needs { Bridge, Files } fails { Problem } {
+    if !a.automatic || a.restoring || !a.stopping.is_empty() { return }
+    if g.kind == "preview" { preview(mut a, g)?; return }
+    if g.kind == "scrub" {
+        let target = a.st.session.swipe(g)
+        if a.st.backend.live {
+            let payload = "{\"desk\":$target,\"amount\":${g.amount}}"
+            let _ = native("scrub", payload)?
+        }
+        return
+    }
+    if g.kind == "drop" || g.kind == "size" || g.kind == "cancel" {
+        a.clear_preview()
+        a.st.backend.scan.mouse_down = false
+        let slot = a.st.session.state.subject(g)
+        if a.st.session.state.index(slot) is .Some(i) {
+            let key = a.st.session.state.clients[i].window
+            if g.frame.valid() && a.st.backend.scan.locate(key) is .Some((p, k)) {
+                a.st.backend.scan.apps[p].windows[k].frame = g.frame
+                a.st.session.state.clients[i].frame = g.frame
+            }
+        }
+        if g.kind == "cancel" { a.st.present(false)?; return }
+    }
+    let before = a.st.session.state.revision
+    let active = a.st.session.state.active()
+    a.st.pointer(g)?
+    if before != a.st.session.state.revision {
+        a.changed(active != a.st.session.state.active())
+        a.last_action = a.st.session.now
+        a.next_survey = a.st.session.now + 100
+    }
+}

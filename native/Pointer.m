@@ -1,0 +1,329 @@
+#import "Circulation.h"
+#import <unistd.h>
+
+// The event tap retains only pointer position and modifier state. Text and
+// unrelated keys never enter the input queue. All callbacks run on main.
+static CFMachPortRef tap;
+static CFRunLoopSourceRef source;
+static BCDict model, settings, features;
+static NSDictionary<NSNumber *,BCDict> *visible;
+static BOOL releaseTab, overlay, tracked, moving, skipDrag;
+static NSTimeInterval lastKey, lastPreview, lastMove, suppressUntil;
+static NSUInteger hoverTicket, overlayTicket;
+static CGPoint down, lastPoint;
+static CGRect starting, path;
+static NSNumber *dragged;
+static unsigned pointerMask;
+static NSInteger swipeState;
+static CGPoint swipeAnchor, swipePointer;
+static double distance, natural;
+static NSTimeInterval lastTouch;
+
+static NSTimeInterval now(void) { return NSProcessInfo.processInfo.systemUptime; }
+static BOOL lab(NSString *key) { return [features[key] boolValue]; }
+
+static unsigned mask(CGEventFlags f) {
+    return ((f & kCGEventFlagMaskAlternate) ? 1 : 0) | ((f & kCGEventFlagMaskShift) ? 2 : 0) |
+           ((f & kCGEventFlagMaskControl) ? 4 : 0) | ((f & kCGEventFlagMaskCommand) ? 8 : 0);
+}
+
+static void gesture(BCDict report, BOOL preview) {
+    BCPost(preview ? BC_PREVIEW : BC_POINTER,BCJSON(report));
+}
+
+// Hit test WindowServer's stack only at click/hover boundaries. A foreground
+// unmanaged surface is an occluder, never a reason to focus the tile beneath.
+static NSNumber *under(CGPoint p) {
+    NSArray *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,kCGNullWindowID));
+    for (BCDict info in windows) {
+        if ([info[(__bridge NSString *)kCGWindowAlpha] doubleValue] < .04) continue;
+        NSInteger layer = [info[(__bridge NSString *)kCGWindowLayer] integerValue];
+        if (layer < 0 || layer > 101 || !CGRectContainsPoint(BCServerFrame(info),p)) continue;
+        if ([info[(__bridge NSString *)kCGWindowOwnerPID] intValue] == getpid() && layer > 0) continue;
+        NSNumber *key = info[(__bridge NSString *)kCGWindowNumber];
+        return visible[key] ? key : nil;
+    }
+    return nil;
+}
+
+static CGRect serverFrame(NSNumber *wid) {
+    for (BCDict info in BCServerList()) {
+        if ([info[(__bridge NSString *)kCGWindowNumber] isEqual:wid]) return BCServerFrame(info);
+    }
+    return CGRectZero;
+}
+
+static void showAtPointer(void) {
+    if (BCPointerInPanels() || tracked || BCSwitchActive()) return;
+    NSNumber *key = under(BCPointer());
+    NSNumber *slot = key ? visible[key][@"slot"] : model[@"focused"];
+    if (slot.unsignedLongLongValue) BCShowOverlay(slot);
+}
+static void dismissOverlay(void) {
+    ++overlayTicket;
+    if (overlay) { overlay = NO; BCShowOverlay(nil); }
+}
+static void modifiers(CGEventFlags flags) {
+    pointerMask = mask(flags);
+    if (BCSwitchActive() && !(pointerMask & 8)) BCSwitchKey(@"release");
+    if (pointerMask == 1 && IsSecureEventInputEnabled()) {
+        BCSecureInputNotice();
+        BCPost(BC_SYSTEM,@"secure-blocked");
+    }
+    if (!lab(@"window_overlay") || tracked || pointerMask != ([model[@"modifier"] unsignedIntValue] | 2)) {
+        dismissOverlay();
+        return;
+    }
+    NSUInteger ticket = ++overlayTicket;
+    double delay = now() - lastKey < 2 ? .32 : .15;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,(int64_t)(delay*NSEC_PER_SEC)),dispatch_get_main_queue(),^{
+        if (ticket == overlayTicket && tap && !tracked && !BCRecording() && !BCSwitchActive()) {
+            overlay = YES;
+            showAtPointer();
+        }
+    });
+}
+
+static void hovered(CGPoint p) {
+    lastPoint = p;
+    NSTimeInterval t = now();
+    if (t-lastMove < .025) return;
+    lastMove = t;
+    if (overlay) { showAtPointer(); return; }
+    if (!lab(@"focus_follows_mouse") || tracked || pointerMask || BCSwitchActive() ||
+        [NSEvent pressedMouseButtons] || NSApp.modalWindow) return;
+    NSUInteger ticket = ++hoverTicket;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,120*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+        if (!tap || tracked || ticket != hoverTicket || pointerMask || BCPointerInPanels() ||
+            BCSwitchActive() || BCRecording() || !lab(@"focus_follows_mouse")) return;
+        NSNumber *wid = under(lastPoint);
+        BCDict c = visible[wid ?: @0];
+        if (![c[@"mode"] isEqual:@"tile"] || [c[@"slot"] isEqual:model[@"focused"]]) return;
+        gesture(@{@"kind":@"hover", @"window":wid},NO);
+    });
+}
+
+static void cancelDrag(void) {
+    if (moving && dragged) gesture(@{@"kind":@"cancel", @"window":dragged},NO);
+    tracked = moving = skipDrag = NO;
+    dragged = nil;
+    ++hoverTicket;
+}
+
+static void startMouse(CGEventRef event, CGPoint p) {
+    if (BCPointerInPanels()) return;
+    dismissOverlay();
+    cancelDrag();
+    NSNumber *key = under(p);
+    if (!key) return;
+    BCDict client = visible[key];
+    if ((CGEventGetFlags(event) & kCGEventFlagMaskAlternate) && [model[@"keep_visible"] boolValue] &&
+        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != [client[@"window"][@"app"][@"pid"] intValue]) {
+        CGEventSetFlags(event,CGEventGetFlags(event) & ~kCGEventFlagMaskAlternate);
+    }
+    down = p;
+    dragged = key;
+    starting = BCRect(client[@"frame"]);
+    path = CGRectMake(p.x,p.y,1,1);
+    tracked = !CGRectIsEmpty(starting);
+}
+
+static void mouseDrag(CGPoint p, BOOL end) {
+    if (!tracked || !dragged) return;
+    path = CGRectUnion(path,CGRectMake(p.x,p.y,1,1));
+    if (end && !moving && path.size.width < 4 && path.size.height < 4) {
+        cancelDrag();
+        BCWake();
+        return;
+    }
+    if (!end && (now()-lastPreview < .030 || (fabs(p.x-down.x) < 4 && fabs(p.y-down.y) < 4))) return;
+    if (skipDrag) { if (end) cancelDrag(); return; }
+    lastPreview = now();
+    CGRect f = serverFrame(dragged);
+    BOOL resized = fabs(f.size.width-starting.size.width) > 3 || fabs(f.size.height-starting.size.height) > 3;
+    BOOL moved = fabs(f.origin.x-starting.origin.x) > 3 || fabs(f.origin.y-starting.origin.y) > 3;
+    if (!CGRectIsEmpty(f) && (moved || resized)) {
+        moving = YES;
+        if (!resized || end) {
+            NSString *kind = end ? (resized ? @"size" : @"drop") : @"preview";
+            gesture(@{@"kind":kind,@"window":dragged,@"x":@(llround(p.x)),@"y":@(llround(p.y)),
+                      @"frame":BCFrame(f),@"path":BCFrame(path)},!end);
+        }
+        if (end) moving = NO;
+    }
+    if (end) { cancelDrag(); BCWake(); }
+}
+
+static void sendSwipe(BOOL preview) {
+    gesture(@{@"kind":preview ? @"scrub" : @"swipe", @"x":@(llround(swipePointer.x)),
+              @"y":@(llround(swipePointer.y)),@"amount":@(llround(distance * 10000.0))},preview);
+}
+
+static void finishSwipe(BOOL cancelled) {
+    if (swipeState == 2 && lab(@"swipe_scrub")) {
+        if (!cancelled) sendSwipe(NO);
+        BCScrub(nil);
+    }
+    if (swipeState >= 2 && [settings[@"trackpad_swipe_suppress_scroll"] boolValue]) suppressUntil = now() + .45;
+    swipeState = 0;
+}
+
+static void touchFrame(CGEventRef event) {
+    if (![settings[@"trackpad_swipe"] boolValue]) return;
+    NSEvent *e = [NSEvent eventWithCGEvent:event];
+    if (!e || e.type != NSEventTypeGesture) return;
+    NSSet<NSTouch *> *contacts = [e touchesMatchingPhase:NSTouchPhaseTouching inView:nil];
+    NSInteger fingers = [settings[@"trackpad_swipe_fingers"] integerValue];
+    if (tracked || NSEvent.pressedMouseButtons || BCSwitchActive() || now()-lastTouch > .35) {
+        finishSwipe(YES);
+        if (tracked || NSEvent.pressedMouseButtons || BCSwitchActive()) return;
+    }
+    lastTouch = now();
+    if (!contacts.count) { finishSwipe(NO); return; }
+    if ((NSInteger)contacts.count > fingers) { finishSwipe(YES); swipeState = -1; return; }
+    if (swipeState < 0 || (NSInteger)contacts.count != fingers) return;
+    double x = 0, y = 0;
+    for (NSTouch *touch in contacts) { x += touch.normalizedPosition.x; y += touch.normalizedPosition.y; }
+    CGPoint p = CGPointMake(x/fingers,y/fingers);
+    if (!swipeState) {
+        id user = [NSUserDefaults.standardUserDefaults objectForKey:@"com.apple.swipescrolldirection"];
+        natural = (!user || [user boolValue]) ? -1 : 1;
+        swipeState = 1;
+        swipeAnchor = p;
+        swipePointer = CGEventGetLocation(event);
+        distance = 0;
+        return;
+    }
+    if (swipeState == 3) return;
+    double dx = p.x-swipeAnchor.x, dy = p.y-swipeAnchor.y;
+    if (swipeState == 1 && fabs(dy) > .035 && fabs(dy) > fabs(dx)) { swipeState = -1; return; }
+    if (swipeState == 1 && (fabs(dx) < .018 || fabs(dx) < fabs(dy)*1.35)) return;
+    distance = dx*natural;
+    swipeState = 2;
+    if (lab(@"swipe_scrub")) sendSwipe(YES);
+    else if (fabs(dx)*100 >= [settings[@"trackpad_swipe_threshold"] doubleValue]) {
+        sendSwipe(NO);
+        swipeState = 3;
+    }
+}
+
+static BOOL startKey(CGEventRef event) {
+    CGKeyCode code = (CGKeyCode)CGEventGetIntegerValueField(event,kCGKeyboardEventKeycode);
+    unsigned flags = mask(CGEventGetFlags(event));
+    lastKey = now();
+    dismissOverlay();
+    ++hoverTicket;
+    if (tracked && (flags || code == kVK_Escape)) {
+        skipDrag = YES;
+        if (moving && dragged) gesture(@{@"kind":@"cancel",@"window":dragged},NO);
+        moving = NO;
+    }
+    if (BCRecording()) {
+        if (NSApp.active) { BCRecordKey(code,flags); return YES; }
+        return NO;
+    }
+    if (!lab(@"command_tab") || releaseTab) return NO;
+    if (code == kVK_Tab && (flags & 13) == 8) {
+        BCSwitchKey((flags & 2) ? @"previous" : @"next");
+        return BCSwitchActive();
+    }
+    if (!BCSwitchActive()) return NO;
+    if (code == kVK_Escape) { BCSwitchKey(@"cancel"); return YES; }
+    NSString *action = @{@123:@"left", @124:@"right", @125:@"down", @126:@"up",
+                         @18:@"1",@19:@"2",@20:@"3",@21:@"4",@23:@"5",@22:@"6",@26:@"7",@28:@"8",@25:@"9"}[@(code)];
+    if (!action) {
+        NSString *ch = BCKeyName(code,NO);
+        if ([ch isEqual:@"`"]) action = (flags & 2) ? @"window-prev" : @"window-next";
+        else if ([ch isEqual:@"h"] && (flags & 2)) action = @"hide";
+        else action = @{@"h":@"left",@"l":@"right",@"j":@"down",@"k":@"up",
+                        @"d":@"filter",@"m":@"bring",@"f":@"float",@"q":@"quit"}[ch];
+    }
+    if (!action) return NO;
+    BCSwitchKey(action);
+    return YES;
+}
+
+static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context) {
+    (void)proxy; (void)context;
+    @autoreleasepool {
+        @try {
+            if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+                cancelDrag(); dismissOverlay(); finishSwipe(YES);
+                if (BCSwitchActive()) BCSwitchKey(@"cancel");
+                if (tap) CGEventTapEnable(tap,true);
+                BCPost(BC_SYSTEM,type == kCGEventTapDisabledByTimeout ? @"tap-timeout" : @"tap-input");
+                return event;
+            }
+            if (!event || !tap || BCScene) return event;
+            if (type == (CGEventType)NSEventTypeGesture) touchFrame(event);
+            else switch (type) {
+                case kCGEventLeftMouseDown: finishSwipe(YES); startMouse(event,CGEventGetLocation(event)); break;
+                case kCGEventLeftMouseDragged: mouseDrag(CGEventGetLocation(event),NO); break;
+                case kCGEventLeftMouseUp: mouseDrag(CGEventGetLocation(event),YES); break;
+                case kCGEventMouseMoved:
+                    if (lab(@"focus_follows_mouse") || overlay) hovered(CGEventGetLocation(event));
+                    break;
+                case kCGEventFlagsChanged: modifiers(CGEventGetFlags(event)); break;
+                case kCGEventKeyDown:
+                    if (startKey(event)) return NULL;
+                    break;
+                case kCGEventScrollWheel:
+                    if ([settings[@"trackpad_swipe_suppress_scroll"] boolValue] &&
+                        ((swipeState >= 2 && now()-lastTouch < .35) ||
+                         (now() < suppressUntil && CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase))))
+                        return NULL;
+                    break;
+                default: break;
+            }
+        } @catch (NSException *exception) { (void)exception; }
+    }
+    return event;
+}
+
+void BCApplyInputState(BCDict state) {
+    model = state;
+    settings = model[@"prefs"];
+    if (![features[@"command_tab"] boolValue] && [model[@"labs"][@"command_tab"] boolValue]) releaseTab = NO;
+    features = model[@"labs"];
+    NSMutableDictionary *targets = [NSMutableDictionary dictionary];
+    for (BCDict c in model[@"clients"]) if ([c[@"shown"] boolValue]) targets[c[@"window"][@"window_id"]] = c;
+    visible = targets;
+    if (!lab(@"window_overlay")) dismissOverlay();
+    if (!lab(@"command_tab") && BCSwitchActive()) BCSwitchKey(@"cancel");
+}
+
+void BCReleaseCommandTab(void) {
+    releaseTab = YES;
+    if (BCSwitchActive()) BCSwitchKey(@"cancel");
+}
+
+BOOL BCEnablePointer(void) {
+    if (tap) return YES;
+    if (BCScene) return NO;
+    CGEventMask events = CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
+        CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventFlagsChanged)|
+        CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventScrollWheel)|CGEventMaskBit(NSEventTypeGesture);
+    tap = CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,kCGEventTapOptionDefault,events,onEvent,NULL);
+    if (!tap) return NO;
+    source = CFMachPortCreateRunLoopSource(NULL,tap,0);
+    if (!source) { CFRelease(tap); tap = NULL; return NO; }
+    CFRunLoopAddSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
+    CGEventTapEnable(tap,true);
+    releaseTab = NO;
+    return YES;
+}
+
+void BCDisablePointer(void) {
+    if (tap) {
+        CGEventTapEnable(tap,false);
+        CFRunLoopRemoveSource(CFRunLoopGetMain(),source,kCFRunLoopCommonModes);
+        CFMachPortInvalidate(tap);
+        CFRelease(tap); CFRelease(source);
+        tap = NULL; source = NULL;
+    }
+    cancelDrag(); dismissOverlay(); finishSwipe(YES);
+    BCReleaseCommandTab();
+    BCPreview(nil);
+    visible = nil; model = settings = features = nil;
+}

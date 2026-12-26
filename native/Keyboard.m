@@ -1,0 +1,195 @@
+// Carbon virtual keys for the physical number row. Translated characters for
+// every other printable shortcut follow the user's current keyboard layout.
+#import "Circulation.h"
+
+static NSDictionary<NSString *, NSNumber *> *fixedKeys(void) {
+    static NSDictionary *map;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        map = @{@"1":@18, @"2":@19, @"3":@20, @"4":@21, @"5":@23, @"6":@22, @"7":@26,
+                @"8":@28, @"9":@25, @"0":@29, @"left":@123, @"right":@124, @"up":@126,
+                @"down":@125, @"return":@36, @"tab":@48, @"space":@49, @"backspace":@51,
+                @"escape":@53, @"forwarddelete":@117, @"home":@115, @"end":@119,
+                @"pageup":@116, @"pagedown":@121, @"f1":@122, @"f2":@120, @"f3":@99,
+                @"f4":@118, @"f5":@96, @"f6":@97, @"f7":@98, @"f8":@100, @"f9":@101,
+                @"f10":@109, @"f11":@103, @"f12":@111};
+    });
+    return map;
+}
+
+static NSData *layoutData(void) {
+    TISInputSourceRef src = TISCopyCurrentKeyboardLayoutInputSource();
+    if (!src) return nil;
+    NSData *layout = [(__bridge NSData *)TISGetInputSourceProperty(src,kTISPropertyUnicodeKeyLayoutData) copy];
+    CFRelease(src);
+    return layout;
+}
+static NSString *translate(NSData *data, UInt16 code, UInt32 mods) {
+    if (!data.length) return @"";
+    UInt32 state = 0;
+    UniChar chars[8];
+    UniCharCount length = 0;
+    OSStatus status = UCKeyTranslate(data.bytes,code,kUCKeyActionDisplay,(mods >> 8) & 0xff,
+        LMGetKbdType(),kUCKeyTranslateNoDeadKeysMask,&state,8,&length,chars);
+    if (status || !length || chars[0] < 0x20 || chars[0] == 127) return @"";
+    return [[NSString stringWithCharacters:chars length:length] lowercaseString];
+}
+NSString *BCKeyName(CGKeyCode code, BOOL shifted) {
+    return translate(layoutData(),code,shifted ? shiftKey : 0);
+}
+
+static BOOL characterKey(int code) {
+    return (code >= 0 && code < 48 && code != kVK_Return) || code == 50 ||
+           code == kVK_JIS_Yen || code == kVK_JIS_Underscore;
+}
+
+static NSSet<NSNumber *> *reservedSymbols(NSData *data) {
+    static NSData *prior;
+    static NSSet *reserved;
+    if (reserved && [prior isEqualToData:data]) return reserved;
+    NSMutableSet *plain = [NSMutableSet set], *skip = [NSMutableSet set];
+    for (int i=0;i<128;++i) if (characterKey(i)) {
+        [plain addObject:translate(data,i,0)];
+        [plain addObject:translate(data,i,shiftKey)];
+    }
+    for (int i=0;i<128;++i) if (characterKey(i)) {
+        for (NSNumber *mods in @[@(optionKey),@(optionKey | shiftKey)]) {
+            NSString *s = translate(data,i,mods.unsignedIntValue);
+            if (s.length == 1 && [@"@[]{}|\\~" containsString:s] && ![plain containsObject:s])
+                [skip addObject:@((i << 1) | ((mods.intValue & shiftKey) != 0))];
+        }
+    }
+    prior = data;
+    reserved = [skip copy];
+    return reserved;
+}
+BOOL BCOptionSymbols(void) { return reservedSymbols(layoutData()).count != 0; }
+
+static UInt32 carbonModifiers(unsigned mask) {
+    return ((mask & 1) ? optionKey : 0) | ((mask & 2) ? shiftKey : 0) |
+           ((mask & 4) ? controlKey : 0) | ((mask & 8) ? cmdKey : 0);
+}
+
+static NSArray *translated(NSArray *entries) {
+    NSData *data = layoutData();
+    NSSet *skip = reservedSymbols(data);
+    NSMutableDictionary *keys = [NSMutableDictionary dictionary];
+    for (int shifted=0;shifted<=1;++shifted) {
+        for (int code=0;code<=127;++code) if (characterKey(code)) {
+            NSString *ch = translate(data, code, shifted ? shiftKey : 0);
+            if (ch.length && !keys[ch]) keys[ch] = @[@(code),@(shifted)];
+        }
+    }
+    NSMutableSet *seen = [NSMutableSet set];
+    NSMutableArray *plan = [NSMutableArray array];
+    for (BCDict item in entries) {
+        NSString *key = item[@"chord"][@"key"];
+        NSNumber *code = fixedKeys()[key] ?: [keys[key] firstObject];
+        if (!code) continue;
+        uint32_t mods = [item[@"chord"][@"mods"] unsignedIntValue];
+        if (!fixedKeys()[key] && [keys[key][1] boolValue]) mods |= 2;
+        if ([item[@"builtin"] boolValue] && (mods & 13) == 1 &&
+            [skip containsObject:@((code.intValue << 1) | ((mods & 2) != 0))]) continue;
+        NSNumber *combo = @((mods << 8) | code.unsignedIntValue);
+        if ([seen containsObject:combo]) continue;
+        [seen addObject:combo];
+        if ([item[@"command"] isEqualToString:@"none"]) continue;
+        [plan addObject:@{@"code":code, @"mask":@(carbonModifiers(mods)), @"command":item[@"command"]}];
+    }
+    return plan;
+}
+
+static NSMutableArray<NSValue *> *registrations;
+static NSArray *activeKeys;
+static EventHandlerRef keyHandler;
+static int keySerial;
+
+static OSStatus onHotKey(EventHandlerCallRef call, EventRef event, void *ctx) {
+    (void)call; (void)ctx;
+    EventHotKeyID key;
+    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof key,NULL,&key) != noErr ||
+        key.signature != 0x42434c54 || (int)(key.id >> 16) != keySerial) return eventNotHandledErr;
+    unsigned i = key.id & 65535;
+    if (i >= activeKeys.count) return eventNotHandledErr;
+    if (BCPort.post && !BCScene) {
+        NSString *command = activeKeys[i][@"command"];
+        if (BCPort.post(BC_COMMAND,command.UTF8String) < 0) NSBeep();
+    }
+    return noErr;
+}
+
+static void unbind(void) {
+    for (NSValue *box in registrations) UnregisterEventHotKey(box.pointerValue);
+    [registrations removeAllObjects];
+    activeKeys = nil;
+}
+static BOOL bindKeys(NSArray *plan) {
+    if (!plan.count || plan.count > UINT16_MAX) return NO;
+    if ([activeKeys isEqualToArray:plan]) return YES;
+    if (!keyHandler) {
+        EventTypeSpec pressed = {kEventClassKeyboard,kEventHotKeyPressed};
+        if (InstallApplicationEventHandler(onHotKey,1,&pressed,NULL,&keyHandler)) return NO;
+    }
+    unbind();
+    keySerial = keySerial == 65535 ? 1 : keySerial + 1;
+    registrations = [NSMutableArray arrayWithCapacity:plan.count];
+    for (unsigned i=0;i<plan.count;++i) {
+        BCDict key = plan[i];
+        EventHotKeyID ident = {0x42434c54, ((uint32_t)keySerial << 16) | i};
+        EventHotKeyRef ref = NULL;
+        OSStatus err = RegisterEventHotKey([key[@"code"] unsignedIntValue],[key[@"mask"] unsignedIntValue],
+                                          ident,GetApplicationEventTarget(),0,&ref);
+        if (err || !ref) { unbind(); return NO; }
+        [registrations addObject:[NSValue valueWithPointer:ref]];
+    }
+    activeKeys = plan;
+    return YES;
+}
+
+NSString *BCInputRequest(NSString *op, NSString *body) {
+    if ([op isEqual:@"restore-command-tab"]) {
+        BCMainSync(^{ BCReleaseCommandTab(); });
+        return @"Native Command+Tab is enabled";
+    }
+    if ([op isEqual:@"key-plan"]) {
+        __block NSArray *plan;
+        BCMainSync(^{ plan = translated(BCParse(body)[@"keys"]); });
+        return BCJSON(plan);
+    }
+    if ([op isEqual:@"hotkeys"]) {
+        if (BCScene || !BCPort.worker || !AXIsProcessTrusted()) return BCError(@"Cannot register shortcuts");
+        __block BOOL ok;
+        NSArray *keys = BCParse(body)[@"keys"];
+        BCMainSync(^{
+            NSArray *plan = translated(keys);
+            // Input-source changes without a usable replacement keep the old
+            // registrations intact.
+            ok = plan.count ? bindKeys(plan) : activeKeys.count != 0;
+            if (ok) {
+                BCObserveStart();
+                BCEnablePointer();
+            }
+        });
+        return ok ? @"" : BCError(@"Hotkeys unavailable");
+    }
+    if ([op isEqual:@"disable"]) {
+        BCMainSync(^{
+            unbind();
+            BCDisablePointer();
+            BCObserveStop();
+        });
+        return @"";
+    }
+    return nil;
+}
+
+void BCSuspendHotkeys(BOOL suspend) {
+    static NSArray *saved;
+    if (suspend) {
+        if (!saved && activeKeys) { saved = activeKeys; unbind(); }
+        BCReleaseCommandTab();
+    } else if (saved) {
+        if (!activeKeys && !bindKeys(saved)) BCPost(BC_SYSTEM,@"hotkey-loss");
+        saved = nil;
+    }
+}

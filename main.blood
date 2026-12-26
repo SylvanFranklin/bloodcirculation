@@ -49,6 +49,10 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
         start_agent("")?
         return ""
     }
+    if cmd == "key-plan" && args.len() == 1 {
+        let doc = open_document(config_path()?)?
+        return key_report(doc.config)?
+    }
     if cmd == "simulate" && args.len() == 2 {
         start_agent(args[1])?
         return ""
