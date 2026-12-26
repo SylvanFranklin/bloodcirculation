@@ -1,0 +1,153 @@
+namespace ventricle
+
+// All geometry uses WindowServer points, with positive y pointing down.
+// Arithmetic is widened from the 32-bit values on the platform boundary.
+@derive(Copy, Eq, std.Json, std.Show)
+pub struct Rect {
+    pub x: i64
+    pub y: i64
+    pub width: i64
+    pub height: i64
+}
+
+pub fn rect(x: i64, y: i64, w: i64, h: i64) -> Rect {
+    Rect { x, y, width: w, height: h }
+}
+
+pub fn empty_rect() -> Rect { rect(0, 0, 0, 0) }
+
+pub fn Rect.valid(r: Rect) -> bool {
+    r.x >= -2147483648 && r.y >= -2147483648 && r.x <= 2147483647 && r.y <= 2147483647 &&
+        r.width > 0 && r.height > 0 && r.width <= 2147483647 && r.height <= 2147483647
+}
+
+pub fn Rect.cx(r: Rect) -> i64 { r.x + r.width / 2 }
+pub fn Rect.cy(r: Rect) -> i64 { r.y + r.height / 2 }
+pub fn Rect.right(r: Rect) -> i64 { r.x + r.width }
+pub fn Rect.bottom(r: Rect) -> i64 { r.y + r.height }
+
+pub fn Rect.inside(r: Rect, x: i64, y: i64) -> bool {
+    r.x <= x && x < r.right() && r.y <= y && y < r.bottom()
+}
+
+pub fn Rect.contains_center(r: Rect, other: Rect) -> bool {
+    r.inside(other.cx(), other.cy())
+}
+
+pub fn Rect.near(r: Rect, other: Rect, tolerance: i64) -> bool {
+    (r.x - other.x).abs() <= tolerance && (r.y - other.y).abs() <= tolerance &&
+        (r.width - other.width).abs() <= tolerance && (r.height - other.height).abs() <= tolerance
+}
+
+pub fn Rect.overlap(r: Rect, area: Rect) -> (i64, i64) {
+    (std.num.min(r.right(), area.right()) - std.num.max(r.x, area.x),
+     std.num.min(r.bottom(), area.bottom()) - std.num.max(r.y, area.y))
+}
+
+pub fn Rect.visible_on(r: Rect, area: Rect) -> bool {
+    let (w, h) = r.overlap(area)
+    w > 1 && h > 0
+}
+
+pub fn Rect.centered(r: Rect, w: i64, h: i64) -> Rect {
+    rect(r.x + std.num.max(0, (r.width - w) / 2), r.y + std.num.max(0, (r.height - h) / 2), w, h)
+}
+
+pub fn Rect.lift(r: Rect, original: Rect) -> Rect {
+    let w = std.num.min(1280, std.num.min(original.width, (r.width * 72 + 50) / 100))
+    let h = std.num.min(860, std.num.min(original.height, (r.height * 78 + 50) / 100))
+    r.centered(std.num.max(1, w), std.num.max(1, h))
+}
+
+pub fn Rect.fit(r: Rect, area: Rect, shrink: bool) -> Rect {
+    let w = if shrink { std.num.min(r.width, area.width) } else { r.width }
+    let h = if shrink { std.num.min(r.height, area.height) } else { r.height }
+    rect(std.num.clamp(r.x, area.x, std.num.max(area.x, area.right() - w)),
+         std.num.clamp(r.y, area.y, std.num.max(area.y, area.bottom() - h)), w, h)
+}
+
+@derive(Copy, Eq, std.Json, std.Show)
+@std.Json(deny_unknown_fields)
+pub struct Spacing {
+    pub inner: i64 = 0
+    pub top: i64 = 0
+    pub right: i64 = 0
+    pub bottom: i64 = 0
+    pub left: i64 = 0
+    pub single_window_max_width: i64 = 0
+    pub single_window_max_height: i64 = 0
+}
+
+priv fn inset(start: i64, extent: i64, a: i64, b: i64, floor: i64) -> (i64, i64) {
+    let lead = std.num.max(a, 0)
+    let total = lead + std.num.max(b, 0)
+    let room = std.num.max(extent - floor, 0)
+    if total <= room { return (start + lead, extent - total) }
+    (start + (lead * room / total), extent - room)
+}
+
+pub fn Spacing.usable(s: Spacing, area: Rect) -> Rect {
+    let (x, w) = inset(area.x, area.width, s.left, s.right, 320)
+    let (y, h) = inset(area.y, area.height, s.top, s.bottom, 240)
+    rect(x, y, w, h)
+}
+
+pub fn Spacing.single(s: Spacing, area: Rect) -> Rect {
+    let r = s.usable(area)
+    let w = if s.single_window_max_width > 0 { std.num.min(r.width, s.single_window_max_width) } else { r.width }
+    let h = if s.single_window_max_height > 0 { std.num.min(r.height, s.single_window_max_height) } else { r.height }
+    r.centered(w, h)
+}
+
+// Partition the enlarged canvas once and inset each leaf. Odd gaps keep the
+// extra point on the leading side at every depth of the split tree.
+pub fn Spacing.expand(s: Spacing, r: Rect) -> Rect {
+    let gap = std.num.max(s.inner, 0)
+    let lead = gap - gap / 2
+    rect(r.x - lead, r.y - lead, r.width + gap, r.height + gap)
+}
+
+pub fn Spacing.canvas(s: Spacing, area: Rect) -> Rect { s.expand(s.usable(area)) }
+
+pub fn Spacing.tile(s: Spacing, cell: Rect) -> Rect {
+    let gap = std.num.max(s.inner, 0)
+    let lead = gap - gap / 2
+    rect(cell.x + lead, cell.y + lead, std.num.max(1, cell.width - gap), std.num.max(1, cell.height - gap))
+}
+
+// A safe corner stays clear of every full screen even when macOS pulls the
+// title bar up. Prefer the source screen and then a corner over an edge.
+pub fn parking_frame(output: Rect, displays: [Rect], screens: [Rect], window: Rect) -> Rect {
+    let far = output.right()
+    for r in displays { far = std.num.max(far, r.right()) }
+    for r in screens { far = std.num.max(far, r.right()) }
+    let best = rect(far, output.y, window.width, window.height)
+    let rank = std.i64.MAX
+    for i in 0..=displays.len {
+        let d = if i == 0 { output } else { displays[i - 1] }
+        for k in 0..4 {
+            let strip = k >= 2
+            let cost = 2 * ((d.x - output.x).abs() + (d.y - output.y).abs()) + (if strip { 1 } else { 0 })
+            if cost >= rank { continue }
+            let dx = std.num.clamp(window.width, 0, 2) / 2
+            let dy = std.num.clamp(window.height, 0, 2) / 2
+            let x = if k % 2 == 0 { d.right() - dx } else { d.x - window.width + dx }
+            let held_y = std.num.max(d.y, d.bottom() - window.height)
+            let held = rect(x, held_y, window.width, window.height)
+            let candidate = rect(x, if strip { held_y } else { d.bottom() - dy }, window.width, window.height)
+            let swept = rect(x, held_y, window.width, candidate.bottom() - held_y)
+            let clear = true
+            for screen in screens {
+                if swept.visible_on(screen) || screen.contains_center(candidate) || screen.contains_center(held) {
+                    clear = false
+                    break
+                }
+            }
+            if clear {
+                rank = cost
+                best = candidate
+            }
+        }
+    }
+    best
+}

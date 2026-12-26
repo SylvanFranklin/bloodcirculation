@@ -1,0 +1,43 @@
+namespace ventricle
+
+test "Spaceman observation and model wire format" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/fixtures/ghostty-tab-replacement.json")?
+        let fixture: Replay = std.json.decode(text)?
+        assert fixture.observations.len() == 2
+        let m = fixture.model.clone()
+        let a = App { pid: 42, launched_at: 1000 }
+        let w = Window { app: a, window_id: 101 }
+        m.remember(a, w)
+        assert m.previous(a) == .Some(w)
+        m.workspace.slots.push(Slot { id: 1, binding: bound(w) })
+        m.next_slot_id = 2
+        m.validate()?
+        let json = std.json.encode(m)
+        let decoded: Model = std.json.decode(json)?
+        assert decoded.slot_for(w) == 1
+        assert json.contains(r#""continuity":[[{"pid":42,"launched_at":1000},{"previous_focused":{"app":"#)
+    }
+}
+
+test "replay preserves Ghostty slot, app and decisions" {
+    provide { std.sys.Host } {
+        let text = std.sys.Fs.read_text("tests/fixtures/ghostty-tab-replacement.json")?
+        let f: Replay = std.json.decode(text)?
+        let t = replay(move f)?
+        assert t.steps.len() == 2
+        assert t.steps[1].model.next_slot_id == 2
+        assert t.steps[1].placements[0].slot == 1
+        assert t.steps[1].decisions[0] is .NativeTabReplaced { slot, .. } && slot == 1
+        assert std.json.encode(t).contains("native_tab_replaced")
+    }
+}
+
+test "CLI reads fixture and returns a transcript" {
+    provide { std.sys.Host } {
+        let json = command(["replay", "tests/fixtures/ghostty-tab-replacement.json"])?
+        let decoded: Transcript = std.json.decode(json)?
+        assert decoded.steps.len() == 2
+        assert command(["--help"])?.contains("Ventricle")
+    }
+}

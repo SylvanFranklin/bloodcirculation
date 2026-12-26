@@ -1,0 +1,207 @@
+namespace ventricle
+
+// A native tab switch can replace the physical AX window while every other
+// property of a logical tile stays put. A complete sample is the only evidence
+// that can retire a binding. We hold ambiguous Ghostty handoffs for 3 cycles.
+priv const GHOSTTY: str = "com.mitchellh.ghostty"
+
+pub fn Evidence.matches(ev: Evidence, slot: u64, frame: Rect, tolerance: i64) -> bool {
+    for p in ev.previous_placements {
+        if p.key == slot && p.value.near(frame, tolerance) { return true }
+    }
+    for p in ev.previous_frames {
+        if p.key == slot && p.value.near(frame, tolerance) { return true }
+    }
+    false
+}
+
+pub fn Evidence.record(mut ev: Evidence, model: Model, obs: Observation, placements: [Placement]) {
+    ev.previous_placements.clear()
+    for p in placements { ev.previous_placements.push(SlotFrame { key: p.slot, value: p.frame }) }
+    let live: Map<Window, u64> = Map.new()
+    let ids: Set<u64> = Set.new()
+    for s in model.workspace.slots {
+        let _ = ids.insert(s.id)
+        if s.window() is .Some(w) { live.insert(w, s.id) }
+    }
+    let frames: Map<u64, Rect> = Map.new()
+    for p in ev.previous_frames {
+        if ids.contains(p.key) { frames.insert(p.key, p.value) }
+    }
+    for sample in obs.applications {
+        if sample is .Complete { windows, .. } {
+            for w in windows {
+                if live.lookup(w.id) is .Some(id) { frames.insert(id, w.frame) }
+            }
+        }
+    }
+    ev.previous_frames.clear()
+    for k in frames.keys_view() {
+        ev.previous_frames.push(SlotFrame { key: k, value: frames.get(k) ?? empty_rect() })
+    }
+}
+
+priv fn reset_deadline(mut m: Model, cycle: u64, filter: Option<App>) {
+    for s in mut m.workspace.slots {
+        if s.binding is .Unresolved { previous, candidates, .. } {
+            if filter.is_none() || filter == .Some(previous.app) {
+                s.binding = .Unresolved { previous, candidates: candidates.clone(), since: cycle }
+            }
+        }
+    }
+}
+
+priv fn retire(mut m: Model, slots: [u64], terminated: bool, mut out: Vec<Decision>) {
+    if slots.len == 0 { return }
+    let index: u64 = 0
+    for i in slots {
+        let at = i - index
+        let s = m.workspace.slots.try_remove(at) ?? break
+        if !terminated || s.window().is_some() {
+            out.push(.WindowRemoved { slot: s.id, window: s.identity() })
+        }
+        index += 1
+    }
+}
+
+priv fn admit(mut m: Model, mut incoming: Vec<Window>, mut out: Vec<Decision>) {
+    if incoming.len() > 1 {
+        incoming.sort_by { a, b => std.Ord.cmp(a.window_id, b.window_id) }
+    }
+    for window in incoming {
+        let slot = m.next_slot_id
+        m.next_slot_id += 1
+        m.workspace.slots.push(Slot { id: slot, binding: bound(window) })
+        out.push(.WindowInserted { slot, window })
+    }
+}
+
+priv fn focus_consistent(focused: Option<Window>, old_focus: Option<Window>, old: Window, new: Window) -> bool {
+    if focused == .Some(new) { return true }
+    (focused.is_none() || focused == .Some(old)) && (old_focus.is_none() || old_focus == .Some(old))
+}
+
+priv fn update_bindings(mut m: Model, app: Application, focused: Option<Window>, windows: [Observed],
+                        cycle: u64, ev: Evidence, tolerance: i64, detached: [Window],
+                        mut out: Vec<Decision>) {
+    let missing: Vec<u64> = []
+    let unresolved: Vec<u64> = []
+    let expired = true
+    let existing: Set<Window> = Set.new()
+    let current: Set<Window> = Set.new()
+    for w in windows { let _ = current.insert(w.id) }
+    for i in 0..m.workspace.slots.len() {
+        let .Some(s) = m.workspace.slots.get_view(i) else { break }
+        if s.identity().app != app.id { continue }
+        if s.binding is .Unresolved { since, .. } {
+            unresolved.push(i)
+            if cycle < since || cycle - since < 3 { expired = false }
+        } else {
+            let _ = existing.insert(s.identity())
+            if !current.contains(s.identity()) { missing.push(i) }
+        }
+    }
+    let fresh: Vec<Window> = []
+    let frame = empty_rect()
+    for w in windows {
+        if !existing.contains(w.id) && !fresh.contains(w.id) {
+            fresh.push(w.id)
+            frame = w.frame
+        }
+    }
+    let settling = !unresolved.is_empty()
+    if settling { missing = move unresolved }
+    if missing.is_empty() && fresh.is_empty() { return }
+
+    if missing.len() == 1 && fresh.len() == 1 {
+        let at = missing[0]
+        let slot = m.workspace.slots[at].id
+        let previous = m.workspace.slots[at].identity()
+        let next = fresh[0]
+        let plausible = if settling { focused == .Some(next) }
+                        else { focus_consistent(focused, m.previous(app.id), previous, next) }
+        let separate = false
+        for w in detached { if w == next { separate = true } }
+        if plausible && !separate && ev.matches(slot, frame, tolerance) {
+            m.workspace.slots[at].binding = bound(next)
+            out.push(.NativeTabReplaced { slot, previous, current: next })
+            return
+        }
+    }
+    if (settling && !expired) ||
+        (!settling && app.bundle_id == GHOSTTY && !missing.is_empty() && !fresh.is_empty()) {
+        for i in missing {
+            let previous = m.workspace.slots[i].identity()
+            let since = match m.workspace.slots[i].binding {
+                .Unresolved { since, .. } => since
+                _ => cycle
+            }
+            m.workspace.slots[i].binding = .Unresolved { previous, candidates: fresh.clone(), since }
+        }
+        out.push(.NativeTabAmbiguous(app.id))
+        return
+    }
+    retire(mut m, missing, false, mut out)
+    admit(mut m, mut fresh, mut out)
+}
+
+pub fn reconcile(mut m: Model, obs: Observation, ev: Evidence, tolerance: i64, detached: [Window]) -> Vec<Decision> {
+    if obs.mouse_down {
+        reset_deadline(mut m, obs.cycle, .None)
+        return [Decision.MouseDownDeferred]
+    }
+    let out: Vec<Decision> = []
+    for sample in obs.applications {
+        match sample {
+            .Unavailable { app, error } => {
+                reset_deadline(mut m, obs.cycle, .Some(app))
+                out.push(.ObservationUnavailable { app, error: error.clone() })
+            }
+            .Terminated(app) => {
+                let gone: Vec<u64> = []
+                for i in 0..m.workspace.slots.len() {
+                    if m.workspace.slots[i].identity().app == app { gone.push(i) }
+                }
+                retire(mut m, gone, true, mut out)
+                m.continuity.retain { p => p.key != app }
+                out.push(.ApplicationTerminated(app))
+            }
+            .Complete { app, focused, windows } => {
+                update_bindings(mut m, app, focused, windows, obs.cycle, ev, tolerance, detached, mut out)
+                if focused is .Some(w) { m.remember(app.id, w) }
+            }
+        }
+    }
+    out
+}
+
+pub fn flat(m: Model, settings: Output) -> Vec<Placement> {
+    let n = m.workspace.slots.len()
+    let out: Vec<Placement> = Vec.with_capacity(n)
+    let c = settings.spacing.canvas(settings.output)
+    let x = c.x
+    for i in 0..n {
+        let edge = c.x + c.width * (i + 1).to_i64() / n.to_i64()
+        let frame = if n == 1 { settings.spacing.single(settings.output) }
+                    else { settings.spacing.tile(rect(x, c.y, edge - x, c.height)) }
+        out.push(Placement { slot: m.workspace.slots[i].id, window: m.workspace.slots[i].window(), frame })
+        x = edge
+    }
+    out
+}
+
+pub fn replay(move f: Replay) -> Transcript fails { Problem } {
+    f.model.validate()?
+    let s = f.settings.clone()
+    if !s.output.valid() || s.frame_tolerance < 0 || (s.layout != "columns" && s.layout != "dwindle") {
+        fail problem("invalid fixture settings")
+    }
+    let result = Transcript {}
+    for obs in f.observations {
+        let decisions = reconcile(mut f.model, obs, f.evidence, s.frame_tolerance, [])
+        let placements = flat(f.model, s)
+        f.evidence.record(f.model, obs, placements)
+        result.steps.push(Step { model: f.model.clone(), decisions, placements })
+    }
+    result
+}

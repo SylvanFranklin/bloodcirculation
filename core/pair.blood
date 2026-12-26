@@ -1,0 +1,80 @@
+namespace ventricle
+
+// The fixture format encodes maps with non-string keys as sorted [key, value] pairs.
+priv fn punctuation(bytes: [u8], mut at: u64, token: std.json.Token, expected: str) fails { std.json.Bad } {
+    let start = at
+    let t = std.json.lex(bytes, mut at)
+    if t != token { fail std.json.Bad { at: start, expected: expected.clone(), found: t } }
+}
+
+@derive(Copy)
+pub struct AppFocus {
+    pub key: App
+    pub value: Continuity
+}
+
+impl std.Json for AppFocus {
+    fn absent() -> AppFocus fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "pair", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> AppFocus fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> AppFocus fails { std.json.Bad } {
+        if depth >= std.json.MAX_DEPTH {
+            fail std.json.Bad { at, expected: "shallower pair", found: .OpenList }
+        }
+        punctuation(bytes, mut at, .OpenList, "[")?
+        let key: App = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .Comma, ",")?
+        let value: Continuity = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .CloseList, "]")?
+        AppFocus { key, value }
+    }
+
+    fn to_json(p: AppFocus, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(p.key, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(p.value, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+}
+
+@derive(Copy)
+pub struct SlotFrame {
+    pub key: u64
+    pub value: Rect
+}
+
+impl std.Json for SlotFrame {
+    fn absent() -> SlotFrame fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "pair", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> SlotFrame fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> SlotFrame fails { std.json.Bad } {
+        if depth >= std.json.MAX_DEPTH {
+            fail std.json.Bad { at, expected: "shallower pair", found: .OpenList }
+        }
+        punctuation(bytes, mut at, .OpenList, "[")?
+        let key: u64 = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .Comma, ",")?
+        let value: Rect = std.Json.from_json_at(bytes, mut at, depth + 1)?
+        punctuation(bytes, mut at, .CloseList, "]")?
+        SlotFrame { key, value }
+    }
+
+    fn to_json(p: SlotFrame, mut out: [u8], mut at: u64) {
+        std.json.put(mut out, mut at, "[")
+        std.Json.to_json(p.key, mut out, mut at)
+        std.json.put(mut out, mut at, ",")
+        std.Json.to_json(p.value, mut out, mut at)
+        std.json.put(mut out, mut at, "]")
+    }
+}

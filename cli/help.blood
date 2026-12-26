@@ -1,0 +1,241 @@
+namespace ventricle
+
+// Command spellings and option descriptions adapted from Spaceman 0.3.11.
+pub fn help_text(cmd: str) -> str fails { Problem } {
+    match cmd {
+        "" => r##"Ventricle 0.1.0 — macOS tiling window manager
+
+Usage: ventricle <command> [args...]
+
+Options:
+  -h, --help                 Show help for ventricle or a subcommand
+  -V, --version              Print the ventricle version
+
+Configuration:
+  config <subcommand>        Inspect, validate, and edit config.toml atomically
+  rules <subcommand>         List, add, and remove ordered window rules
+  workspaces <subcommand>    List, assign, launch, and clear workspace settings
+  config-check <path>        Validate a config.toml file
+
+Live Agent Control:
+  ctl <command> [args...]    Send a command to the running Ventricle agent
+  open <url-or-target>       Open Settings to a ventricle:// deep link or pane
+  displays                   List connected displays as JSON
+  snapshot                   Capture a dry-run window observation as JSON
+  hud                        Stream live workspace state in the terminal
+  retile [--apply]           Run one reconciliation cycle (dry-run by default)
+  watch <cycles> [--apply]   Run N reconciliation cycles
+  watch-window <id> <cycles> [--apply]
+                             Watch a single window ID for N cycles
+  run [--apply]              Run the foreground reconciliation loop
+
+Diagnostics & Testing:
+  doctor [hours]             Summarize the arrangement journal
+  replay <fixture.json>      Replay a recorded observation fixture
+  help [command]             Show help for ventricle or a command
+
+Environment:
+  VENTRICLE_CONFIG            Override the path to config.toml
+  VENTRICLE_APPLICATION_SUPPORT
+                             Override the Application Support directory
+
+Run 'ventricle <command> --help' for command details."##
+        "replay" => r##"Replay a recorded observation fixture through the reconciler.
+
+Usage:
+  ventricle replay <fixture.json>"##
+        "config" => r##"Inspect, validate, and edit Ventricle's config.toml atomically.
+
+Usage:
+  ventricle config path [--json]
+  ventricle config show [--json]
+  ventricle config get <key> [--json]
+  ventricle config set <key> <value> [--json]
+  ventricle config reset <key> [--json]
+  ventricle config check [path] [--json]
+
+Settings keys:
+  hud             true | false      Show the Workspace HUD overlay (default: true)
+  hud_style       icons | layouts   Workspace HUD drawing style (default: icons)
+  hud_position    bottom | top      Workspace HUD screen edge (default: bottom)
+  layout          dwindle | columns How new windows split the layout (default: dwindle)
+  update_channel  stable | dev      In-app updater release channel (default: stable)
+  mouse_follows_focus  off | display | window  Move pointer on focus changes (default: off)
+  trackpad_swipe  true | false      Horizontal trackpad swipe switches workspaces (default: true)
+  trackpad_swipe_fingers  3 | 4     Fingers for the workspace swipe (default: 3)
+  trackpad_swipe_threshold  3-40    Horizontal swipe travel as % of trackpad width (default: 15)
+  trackpad_swipe_suppress_scroll  true | false  Suppress app scrolling during workspace swipes (default: true)
+  menu_bar_icon   full | compact | off  Menu bar icon: a glyph per display, one glyph, or none (default: full)
+  pause_on_builtin_display  true | false  Auto-pause on built-in display, resume on external (default: false)
+  per_display_workspaces    true | false  Separate workspaces 1-10 on each display (default: false)
+  float_new_windows         true | false  Open unrecognized new windows floating (default: false)
+  gaps.inner      0-48              Points between tiled windows (default: 0)
+  gaps.outer      0-128             Outer padding at every edge without its own (default: 0)
+  gaps.top        0-128             Outer padding at the screen's top edge (default:
+  gaps.bottom     0-128               gaps.outer; likewise gaps.bottom, gaps.left, gaps.right)
+  gaps.left       0-128
+  gaps.right      0-128
+  single_window_max_width  0 | 320-16384  Center a lone window at this width (default: 0, off)
+  single_window_max_height 0 | 320-16384  Center a lone window at this height (default: 0, off)
+
+Labs keys (experimental, off by default):
+  labs.scratchpad             true | false  The i3/sway-style Scratchpad and its two shortcuts
+  labs.activity               true | false  Settings › Activity: arrangement log and diagnostics
+  labs.focus_follows_mouse    true | false  The tile the pointer rests on takes focus
+  labs.window_overlay         true | false  Hold Option+Shift for a card on the window under the pointer
+  labs.command_tab            true | false  Command+Tab switches windows across workspaces
+  labs.swipe_scrub            true | false  Interactive finger-tracked swipe picker in the HUD
+  labs.focus_border           true | false  Highlight ring around the focused window
+  labs.dim_inactive_displays  true | false  Subtle dark wash over inactive displays
+
+Notes:
+  - Respects VENTRICLE_CONFIG and VENTRICLE_APPLICATION_SUPPORT.
+  - Every write is validated against version-1 schema and replaced atomically.
+  - 'reset' removes a key, and any table it empties, back to its default."##
+        "config-check" => r##"Validate a Ventricle configuration file.
+
+Usage:
+  ventricle config-check <config.toml>"##
+        "rules" => r##"Manage ordered, first-match window rules in config.toml.
+
+Usage:
+  ventricle rules list [--json]
+  ventricle rules add --app <bundle-id> (--workspace <ws> | --float | --pin | --tile | --ignore)
+                         [--title <title> | --title-contains <text>] [--windows first|all]
+                         [--position <index>] [--json]
+  ventricle rules remove <index-or-bundle-id> [--json]
+  ventricle rules remove --app <bundle-id> [--json]
+
+Options for 'add':
+  --app <bundle-id>          Match windows by macOS bundle identifier (alias: --bundle-id)
+  --title <title>            Require an exact window title match
+  --title-contains <text>    Require the window title to contain <text>, ignoring case
+  --workspace <ws>           Route matching windows to workspace 1-10 or A-Z
+  --windows first|all        Which new windows a --workspace rule takes: the app's first (default)
+                             or all of them
+  --float                    Float matching windows without tiling
+  --pin                      Float matching windows and show them on every workspace of their display
+  --tile                     Tile matching windows even if they look like dialogs
+  --ignore                   Ignore matching windows completely
+  --position <index>         Insert at 1-based rule index (default: append)
+  --json                     Emit machine-readable JSON output"##
+        "workspaces" => r##"Manage workspace monitor assignments and launch apps in config.toml.
+
+Usage:
+  ventricle workspaces list [--json]
+  ventricle workspaces assign <ws> <main|secondary|display-name-or-uuid> [--json]
+  ventricle workspaces launch <ws> (<bundle-id> | --clear) [--json]
+  ventricle workspaces clear <ws> [--json]
+
+Notes:
+  - Workspaces 1-5 default to 'main'; workspaces 6-10 default to 'secondary'.
+  - Named workspaces A-Z are opt-in and default to 'main'.
+  - 'launch' opens <bundle-id> when switching to <ws> if the app has no open windows.
+  - Use 'ventricle displays' to inspect display names and UUIDs."##
+        "ctl" => r##"Send a live control command to the running Ventricle agent over control.sock.
+
+Usage:
+  ventricle ctl <command> [args...]
+
+Inspect:
+  status                     Print agent status JSON
+  debug                      Print live displays, tiles, focus, and targets JSON
+  settings                   Print agent-only settings state JSON
+
+Workspaces:
+  switch <workspace|next|prev>
+                             Switch to workspace 1-10 or A-Z, or step along the focused display
+  switch-target <workspace> [--slot <id> | --window <id>]
+                             Switch to a workspace and focus that tile or window on it
+  back-and-forth             Toggle between the current and previous workspace
+  move-workspace [next|prev|<display>]
+                             Move the focused workspace to another display (default: next)
+  move <workspace|next|prev> [--follow]
+                             Move the focused window to a workspace or step along its display
+  move-tab <workspace> [--follow]
+                             Send the focused window's active tab to a workspace as its own window
+  move-app <bundle-id> <ws>  Move an application's windows to a workspace
+
+Windows & layout:
+  focus <left|down|up|right|next|prev>
+                             Move focus by direction or cycle through the workspace's windows
+  move-direction <left|down|up|right>
+                             Reorder the focused window in a direction
+  layout                     Toggle the workspace split axis
+  fullscreen                 Toggle Fullscreen Layout on the active workspace
+  float                      Float the focused window above the tiles, or tile it again
+  pin                        Float the focused window and show it on every workspace of its display, or unpin it
+  resize <shrink|grow>       Adjust the focused window's layout weight
+  resize <width|height> <points>
+                             Resize the focused window to that width or height
+  balance                    Equalize the focused tile's immediate split
+  retile                     Force a fresh observation and retile
+
+Labs (need [labs] scratchpad = true):
+  scratchpad toggle          Summon the next scratchpad window, or hide the one shown
+  scratchpad mark            Send the focused window to the scratchpad, or take it out
+
+Agent & UI:
+  pause | resume             Pause (and restore windows) or resume tiling
+  restore-command-tab        Turn native Command+Tab back on (works with no agent running)
+  wrong                      Record an anomaly marker in the arrangement journal
+  open <url-or-target>       Open Settings on a ventricle:// link, pane, feature, or Lab
+  open-settings              Open the Ventricle Settings window
+  open-accessibility         Open Accessibility onboarding / System Settings
+  check-for-updates          Check for Ventricle updates
+  toggle-launch-at-login     Toggle Launch at Login registration
+  restart | quit             Restore parked windows and exit the agent (does not relaunch)"##
+        "open" => r##"Open Ventricle Settings on a specific pane, feature, or Lab via control.sock.
+
+Usage:
+  ventricle open <url-or-target>
+
+Examples:
+  ventricle open ventricle://settings/workspaces
+  ventricle open ventricle://labs/swipe-scrub
+  ventricle open ventricle://features/gaps
+  ventricle open rules
+
+Notes:
+  - Deep links only open Settings and highlight a target; they never mutate config.toml."##
+        "displays" => r##"List connected displays and their IDs, names, and frames as JSON.
+
+Usage:
+  ventricle displays"##
+        "snapshot" => r##"Capture a dry-run window observation and reconciliation as JSON.
+
+Usage:
+  ventricle snapshot"##
+        "hud" => r##"Render a live terminal HUD of displays, workspaces, and tiles.
+
+Usage:
+  ventricle hud"##
+        "retile" => r##"Run one observation and reconciliation cycle.
+
+Usage:
+  ventricle retile [--apply]
+
+Options:
+  --apply    Apply computed frames to live windows (dry-run by default)"##
+        "watch" => r##"Run N observation and reconciliation cycles.
+
+Usage:
+  ventricle watch <cycles> [--apply]"##
+        "watch-window" => r##"Run N cycles scoped to a single window ID.
+
+Usage:
+  ventricle watch-window <window-id> <cycles> [--apply]"##
+        "run" => r##"Run the persistent reconciliation loop in the foreground.
+
+Usage:
+  ventricle run [--apply]"##
+        "doctor" => r##"Summarize the arrangement journal written by the running agent.
+
+Usage:
+  ventricle doctor [hours]
+
+Arguments:
+  [hours]    Optional lookback window in hours (positive integer)"##
+        _ => fail usage("unknown command: $cmd\nRun ventricle --help for usage.")
+    }
+}

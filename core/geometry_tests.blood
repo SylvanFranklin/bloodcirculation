@@ -1,0 +1,22 @@
+namespace ventricle
+
+test "odd gaps, capped dimensions and narrow displays" {
+    let s = Spacing { inner: 7, left: 30, right: 10, single_window_max_width: 400 }
+    let screen = rect(-900, 23, 900, 700)
+    let c = s.canvas(screen)
+    assert c == rect(-874, 19, 867, 707)
+    assert s.tile(c) == s.usable(screen)
+    assert s.single(screen) == rect(-640, 23, 400, 700)
+    assert s.usable(rect(0, 0, 340, 230)) == rect(15, 0, 320, 230)
+    assert screen.lift(rect(0, 0, 501, 900)) == rect(-701, 100, 501, 546)
+}
+
+test "parking stays outside the swept area on staggered screens" {
+    let main = rect(0, 30, 1440, 870)
+    let d = [main, rect(-1920, -40, 1920, 1080), rect(1440, 0, 1920, 1200)]
+    let w = rect(0, 0, 900, 740)
+    let target = parking_frame(main, d, d, w)
+    assert target.x == 3359 || target.x == -2819
+    for s in d { assert !target.visible_on(s) }
+    assert parking_frame(main, [], [main], w) == rect(1439, 899, 900, 740)
+}

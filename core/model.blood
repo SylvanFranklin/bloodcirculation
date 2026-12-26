@@ -1,0 +1,198 @@
+namespace ventricle
+
+@derive(std.Show, Eq)
+pub struct Problem {
+    pub message: str
+    pub code: u8 = 1
+}
+
+pub fn problem(message: str) -> Problem { Problem { message: message.clone() } }
+pub fn usage(message: str) -> Problem { Problem { message: message.clone(), code: 2 } }
+
+@derive(Copy, Eq, std.Hash, std.Json, std.Show)
+pub struct App {
+    pub pid: i32
+    pub launched_at: u64
+}
+
+@derive(Copy, Eq, std.Hash, std.Json, std.Show)
+pub struct Window {
+    pub app: App
+    pub window_id: u32
+}
+
+// No metadata such as titles or document paths can enter these wire types.
+@derive(std.Json)
+pub struct Application {
+    pub id: App
+    pub bundle_id: str
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Observed {
+    pub id: Window
+    pub frame: Rect
+    pub resizable: bool = true
+}
+
+@derive(std.Json)
+@std.Json(tag: "status", rename_all: "snake_case")
+pub enum AppObservation {
+    Complete { app: Application, focused: Option<Window>, windows: Vec<Observed> }
+    Unavailable { app: App, error: str }
+    Terminated { app: App }
+}
+
+@derive(std.Json)
+pub struct Observation {
+    pub cycle: u64
+    pub mouse_down: bool
+    pub applications: Vec<AppObservation>
+}
+
+@derive(std.Json)
+@std.Json(tag: "state", rename_all: "snake_case")
+pub enum Binding {
+    Bound { app: App, window_id: u32 }
+    Unresolved { previous: Window, candidates: Vec<Window>, since: u64 }
+}
+
+@derive(std.Json)
+pub struct Slot {
+    pub id: u64
+    pub binding: Binding
+}
+
+pub fn bound(w: Window) -> Binding { .Bound { app: w.app, window_id: w.window_id } }
+
+pub fn Slot.identity(s: Slot) -> Window {
+    match s.binding {
+        .Bound { app, window_id } => Window { app, window_id }
+        .Unresolved { previous, .. } => previous
+    }
+}
+
+pub fn Slot.window(s: Slot) -> Option<Window> {
+    if s.binding is .Bound { app, window_id } { return .Some(Window { app, window_id }) }
+    .None
+}
+
+@derive(std.Json)
+pub struct Slots {
+    pub slots: Vec<Slot>
+}
+
+@derive(Copy, std.Json)
+pub struct Continuity {
+    pub previous_focused: Option<Window>
+}
+
+@derive(std.Json)
+pub struct Model {
+    pub workspace: Slots = Slots { slots: [] }
+    pub continuity: Vec<AppFocus> = []
+    pub next_slot_id: u64 = 1
+}
+
+@derive(std.Json)
+pub struct Evidence {
+    pub previous_placements: Vec<SlotFrame> = []
+    pub previous_frames: Vec<SlotFrame> = []
+}
+
+@derive(std.Json)
+pub struct Output {
+    pub output: Rect
+    pub frame_tolerance: i64 = 2
+    pub spacing: Spacing = Spacing {}
+    pub layout: str = "dwindle"
+}
+
+@derive(Copy, std.Json)
+pub struct Placement {
+    pub slot: u64
+    pub window: Option<Window>
+    pub frame: Rect
+}
+
+@derive(std.Json)
+@std.Json(tag: "type", rename_all: "snake_case")
+pub enum Decision {
+    WindowInserted { slot: u64, window: Window }
+    WindowRemoved { slot: u64, window: Window }
+    NativeTabReplaced { slot: u64, previous: Window, current: Window }
+    NativeTabAmbiguous { app: App }
+    ObservationUnavailable { app: App, error: str }
+    ApplicationTerminated { app: App }
+    MouseDownDeferred
+}
+
+@derive(std.Json)
+pub struct Step {
+    pub model: Model
+    pub placements: Vec<Placement>
+    pub decisions: Vec<Decision>
+}
+
+@derive(std.Json)
+pub struct Replay {
+    pub model: Model = Model {}
+    pub evidence: Evidence = Evidence {}
+    pub settings: Output
+    pub observations: Vec<Observation>
+}
+
+@derive(std.Json)
+pub struct Transcript {
+    pub steps: Vec<Step> = []
+}
+
+pub fn Model.validate(m: Model) fails { Problem } {
+    let ids: Set<u64> = Set.new()
+    let windows: Set<Window> = Set.new()
+    for slot in m.workspace.slots {
+        if !ids.insert(slot.id) { fail problem("duplicate slot ID ${slot.id}") }
+        if slot.id >= m.next_slot_id { fail problem("next_slot_id does not exceed every existing slot ID") }
+        let w = slot.identity()
+        if !windows.insert(w) { fail problem("window ${w.window_id} is owned more than once") }
+        if slot.binding is .Unresolved { candidates, .. } {
+            for candidate in candidates {
+                if candidate.app != w.app { fail problem("slot ${slot.id} has cross-application candidates") }
+            }
+        }
+    }
+    let apps: Set<App> = Set.new()
+    for pair in m.continuity {
+        if !apps.insert(pair.key) { fail problem("duplicate map key") }
+    }
+}
+
+pub fn Model.slot_for(m: Model, window: Window) -> u64 {
+    for s in m.workspace.slots {
+        if s.identity() == window { return s.id }
+    }
+    0
+}
+
+pub fn Model.previous(m: Model, id: App) -> Option<Window> {
+    for pair in m.continuity {
+        if pair.key == id { return pair.value.previous_focused }
+    }
+    .None
+}
+
+pub fn Model.remember(mut m: Model, id: App, focus: Window) {
+    let pair = AppFocus { key: id, value: Continuity { previous_focused: .Some(focus) } }
+    for i in 0..m.continuity.len() {
+        let a = m.continuity[i].key
+        if a == id {
+            m.continuity[i] = pair
+            return
+        }
+        if a.pid > id.pid || (a.pid == id.pid && a.launched_at > id.launched_at) {
+            m.continuity.insert(i, pair) ?? ()
+            return
+        }
+    }
+    m.continuity.push(pair)
+}

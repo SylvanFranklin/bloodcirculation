@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/ventricle
+/build/
+.DS_Store
+*.dSYM/
+__pycache__/
