@@ -148,7 +148,13 @@ pub fn Layout.size(mut t: Layout, id: u64, mode: str, points: i64, canvas: Rect,
         let p = t.nodes[i].parent
         let next = t.nodes[i].next
         if (next != 0 || t.nodes[p].first != i) && (!absolute || t.nodes[p].vertical == (mode == "height")) {
-            let limits = t.requirements(known)
+            let minimums = known.clone()
+            if gap > 0 {
+                for leaf in t.slots() {
+                    if !minimums.contains(leaf) { minimums.insert(leaf, rect(0, 0, gap + 50, gap + 50)) }
+                }
+            }
+            let limits = t.requirements(minimums)
             let frames = t.cells(canvas)
             if absolute { return resize_absolute(mut t, i, points + gap, frames, limits) }
             if mode == "balance" { return balance_split(mut t, p, frames, limits) }

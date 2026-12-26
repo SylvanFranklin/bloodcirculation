@@ -74,3 +74,36 @@ test "per-display numbered workspaces merge and rehome on disconnect" {
     assert s.state.desks[1].tree.count() == 2 && s.state.desks[37].tree.empty()
     s.state.validate()?
 }
+
+test "workspace-local slot addresses survive moves, collisions, floats and saved state" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 6, .Tile)
+    example_add(mut s, 3, 1, .Tile)
+    s.state.focus(1)
+    s.act("switch-target 6 --slot 1")?
+    assert s.state.focused == 2
+    s.act("move 1 --follow")?
+    assert s.state.clients[1].local_slot == 3
+    s.act("switch-target 1 --slot 2")?
+    assert s.state.focused == 3
+    s.act("float")?
+    assert (try s.act("switch-target 1 --slot 2")).is_err()
+    s.act("float")?
+    let saved: State = std.json.decode(std.json.encode(s.state))?
+    saved.validate()?
+    assert saved.clients[2].local_slot == 4
+    saved.clients[2].local_slot = 3
+    assert (try saved.validate()).is_err()
+}
+
+test "a local slot target prefers the focused display's own number" {
+    let s = new_session(parse_config("version=1\n[settings]\nper_display_workspaces=true")?, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 37, .Tile)
+    s.state.focus(2)
+    s.act("switch-target 1 --slot 1")?
+    assert s.state.focused == 2
+    s.act("switch-target 1 --window 1")?
+    assert s.state.focused == 1
+}

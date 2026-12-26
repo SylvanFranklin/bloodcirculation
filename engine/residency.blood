@@ -74,7 +74,7 @@ pub fn Session.scratchpad(mut s: Session, mark: bool) fails { Problem } {
             return
         }
     }
-    let slot = s.state.scratch.get(0) ?? 0
+    let .Some(slot) = s.state.scratch.get_view(0) else { fail problem("scratchpad is empty") }
     let .Some(i) = s.state.index(slot) else { return }
     let area = s.area(id)
     let f = s.state.clients[i].floating

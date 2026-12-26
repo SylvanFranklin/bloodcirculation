@@ -5,6 +5,12 @@ namespace bloodcirculation
 pub fn load_workspace(path: str) -> State needs { std.sys.Fs } fails { Problem } {
     let text = read_text(path)?
     let state: State = std.json.decode(text) catch { std.json.Bad { .. } => fail problem("invalid workspace file") }
+    // Upgrade saves written before workspace-local control addresses.
+    for i in 0..state.clients.len() {
+        let id = state.clients[i].desk
+        if id > 0 && id < state.desks.len() && state.desks[id].next_slot <= 9007199254740991 &&
+            state.clients[i].mode == .Tile && state.clients[i].local_slot == 0 { state.number_tile(i) }
+    }
     state.validate()?
     state
 }

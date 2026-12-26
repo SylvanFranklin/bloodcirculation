@@ -71,8 +71,10 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         }
         for slot in order { s.relocate(slot, next, true)? }
         if full { s.state.desks[next].fullscreen = true }
-        if replacement != 0 { s.state.lanes[source].active = replacement }
-        s.show(next, 0, false, true)?
+        // A per-display move transfers the windows into the target pool,
+        // leaving the source number selected, even when now empty.
+        s.show(next, if order.is_empty() { 0 } else { order[order.len() - 1] }, false, true)?
+        return
     } else {
         s.state.desks[id].monitor = s.screens[dest].display.id.clone()
         s.state.lanes[source].active = replacement
@@ -86,11 +88,17 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
 
 priv fn target_slot(s: Session, a: Action) -> u64 fails { Problem } {
     if a.arg.is_empty() { return 0 }
+    let preferred = s.resolve(a.desk, s.state.display)
+    let found: u64 = 0
     for c in s.state.clients {
         if canonical(c.desk) != a.desk { continue }
-        if a.arg == "--window" && c.window.window_id.to_u64() == a.value { return c.slot }
-        if a.arg == "--slot" && c.slot == a.value && c.mode == .Tile { return c.slot }
+        if (a.arg == "--window" && c.window.window_id.to_u64() == a.value) ||
+            (a.arg == "--slot" && c.local_slot == a.value && c.mode == .Tile) {
+            if c.desk == preferred { return c.slot }
+            if found == 0 { found = c.slot }
+        }
     }
+    if found != 0 { return found }
     fail problem("window or slot not found on workspace ${label(a.desk)}")
 }
 
@@ -123,15 +131,6 @@ priv fn split_edit(mut s: Session, slot: u64, id: u64, a: Action) fails { Proble
     s.touch()
 }
 
-priv fn resize_float(mut s: Session, i: u64, a: Action) fails { Problem } {
-    if a.arg != "width" && a.arg != "height" { fail problem("float resize requires width or height") }
-    let area = s.area(s.state.clients[i].desk)
-    let f = s.state.clients[i].target
-    if a.arg == "width" { f.width = a.value.to_i64() } else { f.height = a.value.to_i64() }
-    s.state.clients[i].floating = f.fit(area, true)
-    s.touch()
-}
-
 pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
     let id = s.state.active()
     let slot = s.state.focused
@@ -150,7 +149,8 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
         }
         "back-and-forth" => {
             let prev = s.state.previous
-            if prev != 0 && prev != id && s.state.desks[prev].enabled { s.show(prev, 0, false, true)? }
+            if prev == 0 || prev == id || !s.state.desks[prev].enabled { fail problem("no previous workspace") }
+            s.show(prev, 0, false, true)?
         }
         "move-workspace" => move_workspace(mut s, a.arg)?
         "move" | "move-tab" => {
@@ -197,9 +197,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             s.touch()
         }
         "resize" | "balance" | "move-direction" => {
-            if a.verb == "resize" && s.state.index(slot) is .Some(i) && s.state.clients[i].mode != .Tile {
-                resize_float(mut s, i, a)?
-            } else { split_edit(mut s, slot, id, a)? }
+            split_edit(mut s, slot, id, a)?
         }
         "pin" | "float" => s.float_window(slot, a.verb == "pin")?
         "scratchpad" => s.scratchpad(a.arg == "mark")?

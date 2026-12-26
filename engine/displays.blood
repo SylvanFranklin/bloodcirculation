@@ -127,7 +127,12 @@ pub fn Session.set_screens(mut s: Session, screens: [Screen]) fails { Problem } 
                 let near = s.state.desks[target].last_tile
                 s.state.desks[target].tree.insert(slot, near, dwindle, canvas)
             }
-            for c in mut s.state.clients { if c.desk == id { c.desk = target } }
+            for i in 0..s.state.clients.len() {
+                if s.state.clients[i].desk == id {
+                    s.state.clients[i].desk = target
+                    if s.state.clients[i].mode == .Tile { s.state.number_tile(i) }
+                }
+            }
             s.state.desks[id] = Desk {}
         }
     }

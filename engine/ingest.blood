@@ -91,6 +91,7 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
                      resizable: w.resizable, frame: w.frame, consumed_route: consumed,
                      floating: if mode == .Tile { empty_rect() } else { floating }, opened: s.now }
     s.state.clients.push(c)
+    if mode == .Tile { s.state.number_tile(s.state.clients.len() - 1) }
     if s.state.desks[id].last == 0 { s.state.desks[id].last = slot }
     if follow || (launched && s.state.shown(id)) { s.show(id, slot, false, follow)? }
     s.touch()
@@ -184,7 +185,9 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     if s.state.clients[i].suspended || s.now < s.transient.focus_until { return }
     if s.state.visible(s.state.clients[i]) {
         if s.state.focused != slot && (previous != current || s.state.focused == 0 && !s.state.cycle_order(s.state.active()).is_empty()) {
+            let first_focus = s.transient.cycle == 1 && !had_focus
             s.state.focus(slot)
+            if first_focus { s.state.previous = 0 }
             s.touch()
         }
         return

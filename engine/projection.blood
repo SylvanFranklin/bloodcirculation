@@ -5,7 +5,7 @@ pub fn Session.minimums(s: Session, id: u64) -> Map<u64, Rect> {
     let gap = s.config.settings.gaps.inner
     for c in s.state.clients {
         if c.desk == id && !c.suspended && c.mode == .Tile && (c.minimum.width > 0 || c.minimum.height > 0) {
-            known.insert(c.slot, rect(0, 0, c.minimum.width + gap, c.minimum.height + gap))
+            known.insert(c.slot, rect(0, 0, std.num.max(50, c.minimum.width) + gap, std.num.max(50, c.minimum.height) + gap))
         }
     }
     known
@@ -70,6 +70,7 @@ pub fn Session.require_desk(s: Session, id: u64) fails { Problem } {
 }
 
 pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
+    if s.state.index(slot) is .Some(i) { s.state.number_tile(i) }
     let canvas = s.canvas(id)
     let near = s.state.desks[id].last_tile
     let dwindle = s.dwindle()
@@ -79,6 +80,7 @@ pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
 }
 
 pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
+    if s.state.index(slot) is .Some(i) { s.state.clients[i].local_slot = 0 }
     let canvas = s.canvas(id)
     let dwindle = s.dwindle()
     let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
@@ -165,7 +167,11 @@ pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fail
     let source = s.state.clients[i].desk
     let mode = s.state.clients[i].mode
     if source == dest && mode != .Scratch { return }
-    if mode == .Tile { s.untile(source, slot) }
+    if mode == .Tile {
+        let original = s.state.clients[i].local_slot
+        s.untile(source, slot)
+        s.state.clients[i].local_slot = original
+    }
     if mode == .Scratch {
         s.state.scratch.retain { x => x != slot }
         s.state.clients[i].mode = if s.state.clients[i].rule.floating { .Float } else { .Tile }

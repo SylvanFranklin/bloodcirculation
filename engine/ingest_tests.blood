@@ -59,7 +59,7 @@ test "an initial dialog routes without consuming the first tile, tabs preserve t
     assert s.state.clients[1].desk == 2 && s.state.clients[1].mode == .Tile
     assert s.state.clients[2].desk == 1 && s.state.clients[2].mode == .Tile
     s.act("switch 2")?
-    s.act("switch-target 2 --slot 2")?
+    s.act("switch-target 2 --slot 1")?
     s.act("fullscreen")?
     let tree = s.state.desks[2].tree.clone()
     s.record_targets()

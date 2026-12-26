@@ -28,6 +28,7 @@ pub struct Desk {
     pub fullscreen: bool = false
     pub last: u64 = 0
     pub last_tile: u64 = 0
+    pub next_slot: u64 = 1
     pub enabled: bool = false
     pub monitor: str = ""
     pub last_shown: u64 = 0
@@ -39,7 +40,10 @@ pub enum Residence { Tile, Float, Pin, Scratch }
 
 @derive(std.Json)
 pub struct Client {
+    // The layout and parking records use one durable identity across desks.
+    // ctl --slot addresses the independent numbering of each workspace.
     pub slot: u64
+    pub local_slot: u64 = 0
     pub window: Window
     pub bundle: str
     pub desk: u64
@@ -88,6 +92,20 @@ pub fn State.index(s: State, slot: u64) -> Option<u64> {
 
 pub fn State.physical(s: State, window: Window) -> Option<u64> {
     s.clients.find_index { x => x.window == window }
+}
+
+pub fn State.number_tile(mut state: State, i: u64) {
+    let id = state.clients[i].desk
+    let slot = state.clients[i].slot
+    let n = state.clients[i].local_slot
+    if n != 0 {
+        for other in state.clients {
+            if other.desk == id && other.slot != slot && other.local_slot == n { n = 0; break }
+        }
+    }
+    if n == 0 { n = state.desks[id].next_slot }
+    state.desks[id].next_slot = std.num.max(state.desks[id].next_slot, n + 1)
+    state.clients[i].local_slot = n
 }
 
 pub fn State.active(s: State) -> u64 {
@@ -174,7 +192,11 @@ pub fn State.validate(s: State) fails { Problem } {
            (l.active != 0 && !visible.insert(l.active)) { fail problem("invalid display lane") }
     }
     let tiles: Map<u64, u64> = Map.new()
+    let numbers: Set<u64> = Set.new()
     for id in 0..s.desks.len() {
+        if s.desks[id].next_slot == 0 || s.desks[id].next_slot > 9007199254740991 {
+            fail problem("invalid next workspace slot")
+        }
         if !s.desks[id].tree.valid() { fail problem("invalid layout links") }
         for slot in s.desks[id].tree.slots() {
             if tiles.contains(slot) { fail problem("tile in two workspaces") }
@@ -194,6 +216,8 @@ pub fn State.validate(s: State) fails { Problem } {
             fail problem("invalid client geometry or identity")
         }
         if c.mode == .Tile {
+            if c.local_slot == 0 || c.local_slot >= s.desks[c.desk].next_slot ||
+                !numbers.insert(c.local_slot * 128 + c.desk) { fail problem("invalid workspace slot number") }
             if tiles.remove(c.slot) != .Some(c.desk) { fail problem("tile missing from its split") }
         } else if tiles.contains(c.slot) { fail problem("untiled client in split tree") }
         if (c.mode == .Scratch) != s.scratch.contains(c.slot) { fail problem("inconsistent scratchpad") }
