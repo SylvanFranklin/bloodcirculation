@@ -39,6 +39,21 @@ NSArray *BCServerList(void) {
                                                         kCGNullWindowID));
 }
 
+// WindowServer can describe a small set directly. The API takes unboxed
+// CGWindowID values in a CFArray with NULL retain/release callbacks.
+NSArray *BCServerItems(NSArray<NSNumber *> *numbers) {
+    if (!numbers.count) return @[];
+    CFMutableArrayRef ids = CFArrayCreateMutable(NULL,(CFIndex)numbers.count,NULL);
+    if (!ids) return @[];
+    for (NSNumber *value in numbers) {
+        uint32_t wid = value.unsignedIntValue;
+        if (wid) CFArrayAppendValue(ids,(const void *)(uintptr_t)wid);
+    }
+    NSArray *items = CFBridgingRelease(CGWindowListCreateDescriptionFromArray(ids));
+    CFRelease(ids);
+    return items ?: @[];
+}
+
 CGRect BCServerFrame(BCDict info) {
     CGRect frame = CGRectZero;
     id bounds = info[(__bridge NSString *)kCGWindowBounds];

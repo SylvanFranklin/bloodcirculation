@@ -48,7 +48,7 @@ static NSNumber *under(CGPoint p) {
 }
 
 static CGRect serverFrame(NSNumber *wid) {
-    for (BCDict info in BCServerList()) {
+    for (BCDict info in BCServerItems(@[wid])) {
         if ([info[(__bridge NSString *)kCGWindowNumber] isEqual:wid]) return BCServerFrame(info);
     }
     return CGRectZero;

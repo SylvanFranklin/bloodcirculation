@@ -41,6 +41,7 @@ BOOL BCElement(id value);
 id BCAttribute(AXUIElementRef element, NSString *key);
 id BCFind(BCDict window);
 NSArray *BCServerList(void);
+NSArray *BCServerItems(NSArray<NSNumber *> *numbers);
 CGRect BCServerFrame(BCDict info);
 NSString *BCSurvey(BOOL interactive, BOOL probe);
 NSString *BCApply(NSArray *motions);

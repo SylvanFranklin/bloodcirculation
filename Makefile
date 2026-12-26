@@ -59,3 +59,8 @@ clean:
 frame-test: $(NATIVE)
 	clang $(FLAGS) tools/frames.m -Lbuild -lCirculation -Wl,-rpath,@loader_path $(LIBS) -o build/frames
 	build/frames
+
+.PHONY: survey-test
+survey-test: $(NATIVE)
+	clang $(FLAGS) tools/survey.m -Lbuild -lCirculation -Wl,-rpath,@loader_path $(LIBS) -o build/survey
+	build/survey

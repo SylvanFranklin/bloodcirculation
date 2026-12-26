@@ -41,19 +41,23 @@ static BOOL reached(BCDict motion, CGRect observed, NSArray *screens) {
 }
 
 static NSArray *verify(NSArray *motions) {
-    NSArray *screens = BCScreens();
+    NSArray *screens = nil;
+    NSMutableArray *numbers = [NSMutableArray arrayWithCapacity:motions.count];
     NSMutableArray *results = [NSMutableArray arrayWithCapacity:motions.count];
     BOOL needsArrival = NO;
     for (BCDict motion in motions) {
         [results addObject:@{@"id":motion[@"id"],@"verified":@NO}];
+        [numbers addObject:motion[@"id"][@"window_id"]];
         NSString *operation = motion[@"operation"];
+        if (!screens && [operation isEqual:@"park"]) screens = BCScreens();
         if ([operation isEqualToString:@"reveal"] || [operation isEqualToString:@"restore"]) needsArrival = YES;
     }
     CFTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + (needsArrival ? .24 : .035);
+    unsigned attempts = 0;
     while (YES) {
         @autoreleasepool {
             NSMutableDictionary *frames = [NSMutableDictionary dictionary];
-            for (BCDict info in BCServerList()) {
+            for (BCDict info in BCServerItems(numbers)) {
                 NSNumber *number = info[(__bridge NSString *)kCGWindowNumber];
                 if (number) frames[number] = info;
             }
@@ -71,7 +75,10 @@ static NSArray *verify(NSArray *motions) {
                 if (!reached(motion,actual,screens)) waiting = YES;
             }
             if (!waiting || NSProcessInfo.processInfo.systemUptime >= deadline) break;
-            usleep(6000);
+            // AppKit can publish new bounds one display transaction later.
+            // Probe quickly at first, then back off for a genuinely slow app.
+            usleep(attempts < 3 ? 1100 : (attempts < 6 ? 2800 : 6500));
+            ++attempts;
         }
     }
     return results;
