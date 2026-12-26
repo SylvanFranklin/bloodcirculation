@@ -1,0 +1,62 @@
+namespace bloodcirculation
+
+// Migrate settings only. An old agent owns its live state, recovery ledger,
+// input registration and per-user relaunch data until it shuts down.
+pub fn import_config(from: str, dest: str, check: bool) -> str needs { std.sys.Fs, Files } fails { Problem } {
+    let data = read_text(from)?
+    let config = parse_config(data)?
+    let plan = config.plan()?
+    let active: u64 = 0
+    for binding in plan { if binding.command != "none" { active += 1 } }
+    let summary = "${config.rules.len()} rules, ${config.workspaces.len()} workspace assignments, $active shortcuts"
+    if check { return "Compatible configuration ($summary)" }
+    if file_exists(dest)? {
+        if read_text(dest)? == data { return "Configuration already matches ($summary)" }
+        fail problem("refusing to overwrite the existing configuration at $dest")
+    }
+    let parent = std.path.parent(dest) ?? "."
+    if !parent.is_empty() { ensure_directory(parent)? }
+    atomic(dest, data, "", 2)?
+    "Imported $summary into $dest"
+}
+
+pub fn import_spaceman(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files } fails { Problem } {
+    let check = false
+    let path = ""
+    for i in 1..args.len() {
+        let arg = args[i].clone()
+        if arg == "--dry-run" && !check { check = true }
+        else if path.is_empty() && !arg.starts_with("-") { path = arg }
+        else { fail usage("usage: bloodcirculation import-spaceman [--dry-run] [config.toml]") }
+    }
+    if path.is_empty() {
+        let .Some(home) = std.sys.Env.var("HOME") else { fail problem("HOME is unavailable") }
+        path = "$home/Library/Application Support/Spaceman/config.toml"
+        if !file_exists(path)? { path = "$home/.config/spaceman/config.toml" }
+    }
+    let dest = config_path()?
+    if !check && dest == "${support()?}/config.toml" {
+        let _ = parse_config(read_text(path)?)?
+        secure_support(support()?)?
+    }
+    import_config(path, dest, check)?
+}
+
+test "config migration validates before writing, preserves comments and refuses any overwrite" {
+    provide { std.sys.Host, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-import")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let src = "$dir/legacy.toml"
+        let dest = "$dir/new/config.toml"
+        let data = "# portable\nversion=1\n[shortcuts]\ndefaults=false\n[shortcuts.bindings]\n'ctrl+alt+b'='switch 2'\n"
+        save_state(src, "???")?
+        assert (try import_config(src, dest, false)).is_err() && !file_exists(dest)?
+        save_state(src, data)?
+        assert import_config(src, dest, true)?.contains("1 shortcuts") && !file_exists(dest)?
+        let _ = import_config(src, dest, false)?
+        assert read_text(dest)? == data && import_config(src, dest, false)?.contains("already matches")
+        save_state(src, "version=1\n")?
+        assert (try import_config(src, dest, false)).is_err() && read_text(dest)? == data
+    }
+}

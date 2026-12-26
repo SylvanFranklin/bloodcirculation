@@ -16,8 +16,11 @@ Configuration:
   rules <subcommand>         List, add, and remove ordered window rules
   workspaces <subcommand>    List, assign, launch, and clear workspace settings
   config-check <path>        Validate a config.toml file
+  import-spaceman [--dry-run] [path]
+                             Validate and copy an existing Spaceman configuration
 
 Live Agent Control:
+  agent                      Start the menu bar agent in the foreground
   ctl <command> [args...]    Send a command to the running bloodcirculation agent
   open <url-or-target>       Open Settings to a bloodcirculation:// deep link or pane
   displays                   List connected displays as JSON
@@ -31,6 +34,10 @@ Live Agent Control:
 
 Diagnostics & Testing:
   doctor [hours]             Summarize the arrangement journal
+  key-plan                   Inspect physical key translations without registering them
+  simulate <desktop.json>    Run a sandbox desktop through the control socket
+  --playground [pane]        Open read-only previews with sample windows
+  --render <pane> <out.png>  Render an offscreen preview
   replay <fixture.json>      Replay a recorded observation fixture
   help [command]             Show help for bloodcirculation or a command
 
@@ -40,6 +47,16 @@ Environment:
                              Override the Application Support directory
 
 Run 'bloodcirculation <command> --help' for command details."##
+        "import-spaceman" => r##"Copy an existing configuration without copying state or replacing any existing file.
+
+Usage: bloodcirculation import-spaceman [--dry-run] [path]
+
+The default source is Spaceman's Application Support directory, then ~/.config/spaceman/config.toml.
+Use --dry-run to validate and report counts without writing."##
+        "agent" => "Start the menu bar agent. Use bloodcirculation ctl quit to restore windows and exit."
+        "simulate" => "Usage: bloodcirculation simulate <desktop.json>"
+        "key-plan" => "List translated key codes and modifier masks without registering any shortcuts."
+        "--playground" | "--render" => "Preview settings, switcher, overlay, hud and hud-layouts with sample data."
         "replay" => r##"Replay a recorded observation fixture through the reconciler.
 
 Usage:

@@ -28,6 +28,7 @@ pub fn command(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files } f
     if rest.contains("--help") || rest.contains("-h") || (cmd == "ctl" && (rest.get(0) ?? "") == "help") {
         return help_text(cmd)?
     }
+    if cmd == "import-spaceman" { return import_spaceman(args)? }
     if cmd == "config-check" && rest.len() == 1 {
         let _ = parse_config(read_text(rest[0])?)?
         return "configuration is valid"
