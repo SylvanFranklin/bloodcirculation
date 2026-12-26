@@ -1,4 +1,5 @@
 BLOOD ?= blood
+export MACOSX_DEPLOYMENT_TARGET := 14.0
 BUILD = build
 CLI = $(BUILD)/bloodcirculation
 APP = $(CLI).app
@@ -6,7 +7,7 @@ NATIVE = $(BUILD)/libCirculation.dylib
 BLOOD_SRC = main.blood package.blood package.lock $(wildcard */*.blood) $(wildcard platform/*.c) platform/driver.h
 BRIDGE_SRC = $(wildcard native/*.m)
 OBJS = $(patsubst native/%.m,$(BUILD)/objects/%.o,$(BRIDGE_SRC))
-FLAGS = -O3 -fobjc-arc -fblocks -fvisibility=hidden -mmacosx-version-min=15.0 \
+FLAGS = -O3 -fobjc-arc -fblocks -fvisibility=hidden -mmacosx-version-min=$(MACOSX_DEPLOYMENT_TARGET) \
         -Wall -Wextra -Werror -Wno-deprecated-declarations
 LIBS = -framework Carbon -framework AppKit -framework ApplicationServices -framework ServiceManagement -framework IOKit
 
