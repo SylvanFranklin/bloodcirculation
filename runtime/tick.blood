@@ -18,7 +18,7 @@ priv fn quiet(st: Station) -> bool {
     st.backend.scan.complete && !st.backend.scan.mouse_down && !st.backend.scan.sleeping &&
         !st.backend.scan.overview && !st.session.dirty && st.session.raise_slot == 0 && !st.session.warp &&
         st.session.now >= st.defer_heal && st.session.now >= st.session.transient.focus_until &&
-        st.session.transient.pending_tab.is_none() && st.session.transient.handoff.len() == 0
+        st.session.transient.omissions.len() == 0 && st.session.transient.pending_tab.is_none() && st.session.transient.handoff.len() == 0
 }
 
 priv fn unchanged(st: Station) -> bool {

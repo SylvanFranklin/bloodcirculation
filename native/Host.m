@@ -31,6 +31,21 @@ static void *controller(void *context) {
     return NULL;
 }
 
+// Main-thread only. A fresh WindowServer probe can clear an old shield.
+// The short grace also protects the exit zoom and cross-Space slide.
+static NSTimeInterval spaceUntil;
+BOOL BCObserveSpace(BOOL shield) {
+    NSTimeInterval t = NSProcessInfo.processInfo.systemUptime;
+    if (shield) spaceUntil = MAX(spaceUntil, t + .30);
+    BOOL held = t < spaceUntil;
+    if (held != BCOverview) {
+        BCOverview = held;
+        if (held) { BCCancelPointer(); BCClosePanels(); }
+        else BCUpdatePanels();
+    }
+    return held;
+}
+
 static void systemEvents(void) {
     NSNotificationCenter *workspace = NSWorkspace.sharedWorkspace.notificationCenter;
     NSOperationQueue *main = NSOperationQueue.mainQueue;
@@ -40,6 +55,11 @@ static void systemEvents(void) {
         [workspace addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n){
             if ([n.name isEqual:NSWorkspaceDidLaunchApplicationNotification] ||
                 [n.name isEqual:NSWorkspaceDidTerminateApplicationNotification]) BCObserveRefresh();
+            if ([n.name isEqual:NSWorkspaceActiveSpaceDidChangeNotification]) {
+                spaceUntil = NSProcessInfo.processInfo.systemUptime + .70;
+                BCObserveSpace(NO);
+                BCPost(BC_SYSTEM,@"space");
+            }
             if ([n.name isEqual:NSWorkspaceDidActivateApplicationNotification]) BCRecentApplication(n.userInfo[NSWorkspaceApplicationKey]);
             BCWake();
         }];
@@ -48,7 +68,7 @@ static void systemEvents(void) {
                              NSWorkspaceSessionDidResignActiveNotification]) {
         [workspace addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n){
             (void)n;
-            BCSleeping = YES; BCClosePanels(); BCWake();
+            BCSleeping = YES; BCCancelPointer(); BCClosePanels(); BCWake();
         }];
     }
     for (NSString *name in @[NSWorkspaceDidWakeNotification,NSWorkspaceScreensDidWakeNotification,

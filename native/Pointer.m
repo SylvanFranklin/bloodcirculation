@@ -256,7 +256,7 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
                 BCPost(BC_SYSTEM,type == kCGEventTapDisabledByTimeout ? @"tap-timeout" : @"tap-input");
                 return event;
             }
-            if (!event || !tap || BCScene) return event;
+            if (!event || !tap || BCScene || BCSleeping || BCOverview) return event;
             if (type == (CGEventType)NSEventTypeGesture) touchFrame(event);
             else switch (type) {
                 case kCGEventLeftMouseDown: finishSwipe(YES); startMouse(event,CGEventGetLocation(event)); break;
@@ -315,6 +315,12 @@ BOOL BCEnablePointer(void) {
     return YES;
 }
 
+void BCCancelPointer(void) {
+    cancelDrag(); dismissOverlay(); finishSwipe(YES);
+    if (BCSwitchActive()) BCSwitchKey(@"cancel");
+    BCPreview(nil);
+}
+
 void BCDisablePointer(void) {
     if (tap) {
         CGEventTapEnable(tap,false);
@@ -323,8 +329,7 @@ void BCDisablePointer(void) {
         CFRelease(tap); CFRelease(source);
         tap = NULL; source = NULL;
     }
-    cancelDrag(); dismissOverlay(); finishSwipe(YES);
+    BCCancelPointer();
     BCReleaseCommandTab();
-    BCPreview(nil);
     visible = nil; model = settings = features = nil;
 }

@@ -143,3 +143,63 @@ test "hide or close keeps the selected workspace even under a same-app focus tra
     assert s.state.active() == 2 && s.state.focused == 1
     s.state.validate()?
 }
+
+test "an omitted window stays bound while visible and expires after a bounded settle" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 10)?
+    let _ = s.ingest(scan)?
+    scan.present = [101, 102]
+    scan.order = [101, 102]
+    scan.apps[0].windows.clear()
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [1, 2] && s.transient.omissions.len() == 1
+    s.now = 1900
+    scan.apps[0].windows.push(mock_read(11, 101))
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [1, 2] && s.transient.omissions.len() == 0
+    scan.apps[0].windows.clear()
+    let _ = s.ingest(scan)?
+    s.now = 3900
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [2] && s.transient.omissions.len() == 0
+}
+
+test "an omitted app needs corroborated absence, and a focused tab can arrive before retirement" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 10)?
+    let _ = s.ingest(scan)?
+    scan.present = [101, 102]
+    let _ = scan.apps.try_remove(1)
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2
+    scan.apps[0].windows.clear()
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2 && s.transient.omissions.len() == 1
+    scan.apps[0].windows.push(mock_read(11, 201))
+    scan.apps[0].focused = 201
+    scan.focused = .Some(mock_window(11, 201))
+    scan.present = [101, 201]
+    scan.order = [201]
+    let _ = s.ingest(scan)?
+    assert s.transient.omissions.len() == 0
+    assert s.state.clients.len() == 1 && s.state.clients[0].slot == 1 && s.state.clients[0].window.window_id == 201
+    s.state.validate()?
+}
+
+test "a native tab may remain in AXWindows after being ordered out" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 100)?
+    let _ = s.ingest(scan)?
+    scan.apps[0].windows[0].inactive = true
+    let incoming = mock_read(11, 246)
+    incoming.frame = s.state.clients[0].target
+    scan.apps[0].windows.push(incoming)
+    scan.apps[0].focused = 246
+    scan.focused = .Some(mock_window(11, 246))
+    scan.present = [101, 102, 246]
+    scan.order = [246, 102]
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2 && s.state.clients[0].window.window_id == 246
+    assert s.state.clients[0].slot == 1 && s.state.desks[1].tree.slots() == [1, 2]
+    s.state.validate()?
+}

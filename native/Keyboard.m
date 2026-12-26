@@ -116,7 +116,7 @@ static OSStatus onHotKey(EventHandlerCallRef call, EventRef event, void *ctx) {
         key.signature != 0x42434c54 || (int)(key.id >> 16) != keySerial) return eventNotHandledErr;
     unsigned i = key.id & 65535;
     if (i >= activeKeys.count) return eventNotHandledErr;
-    if (BCPort.post && !BCScene) {
+    if (BCPort.post && !BCScene && !BCSleeping && !BCOverview) {
         NSString *command = activeKeys[i][@"command"];
         if (BCPort.post(BC_COMMAND,command.UTF8String) < 0) NSBeep();
     }

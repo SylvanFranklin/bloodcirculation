@@ -48,6 +48,7 @@ priv fn monitor_edit(a: Agent, target: str) -> Option<ConfigWrite> needs { Files
 pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     if !a.automatic { fail problem("automatic tiling is paused") }
     if !a.stopping.is_empty() { fail problem("agent is stopping") }
+    if a.st.backend.scan.sleeping || a.st.backend.scan.overview { fail problem("desktop transition in progress") }
     let id = a.st.session.state.active()
     let v = action.verb.clone()
     if v == "retile" {

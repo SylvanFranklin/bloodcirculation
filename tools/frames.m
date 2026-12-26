@@ -49,6 +49,7 @@ static NSArray *apply(NSArray *moves) {
     return [NSJSONSerialization JSONObjectWithData:output options:0 error:NULL];
 }
 
+static BOOL lastOrderedIn;
 static NSDictionary *liveFrame(NSDictionary *key) {
     CGWindowID number = [key[@"window_id"] unsignedIntValue];
     NSArray *wins = CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll,kCGNullWindowID));
@@ -59,6 +60,7 @@ static NSDictionary *liveFrame(NSDictionary *key) {
     if (!win) fprintf(stderr,"no record for fixture number %u\n",number);
     if (![win[(__bridge NSString *)kCGWindowOwnerPID] isEqual:key[@"app"][@"pid"]] ||
         [win[(__bridge NSString *)kCGWindowLayer] integerValue] < 20) return nil;
+    lastOrderedIn = [win[(__bridge NSString *)kCGWindowIsOnscreen] boolValue];
     CGRect r;
     if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)win[(__bridge NSString *)kCGWindowBounds],&r)) return nil;
     return bounds(r.origin.x,r.origin.y,r.size.width,r.size.height);
@@ -135,6 +137,7 @@ static int test(NSMutableArray<NSTask *> *tasks) {
     CGFloat far = 0;
     for (NSScreen *s in NSScreen.screens) far = MAX(far,NSMaxX(s.frame));
     if (!batch(ids,@[bounds(far-1,y,430,302),bounds(far-1,y+24,500,365)],@"park")) return 8;
+    printf("WindowServer marks the parked fixture %s\n",lastOrderedIn ? "on-screen" : "off-screen");
     if (!batch(ids,end,@"reveal") || !batch(ids,originals,@"restore")) return 9;
     // Recycled PID guard, using the same fixture with an invalid launch date.
     NSMutableDictionary *wrong = [ids.firstObject mutableCopy];

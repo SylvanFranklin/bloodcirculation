@@ -12,7 +12,10 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails
         "tap-timeout" => a.journal.line("event_tap_disabled", ",\"reason\":\"timeout\"")
         "tap-input" => a.journal.line("event_tap_disabled", ",\"reason\":\"user_input\"")
         "secure-blocked" => a.journal.line("secure_input", ",\"state\":\"blocked\"")
-        "wake" | "display" => {
+        "wake" | "display" | "space" => {
+            a.clear_preview()
+            a.st.stable = .None
+            if line == "space" { a.st.backend.scan.overview = true }
             a.st.defer_heal = a.st.session.now + 2000
             a.next_survey = 0
             a.next_check = 0

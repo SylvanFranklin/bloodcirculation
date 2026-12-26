@@ -217,12 +217,11 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
     NSArray *screens = BCScreens();
     __block NSArray<NSRunningApplication *> *apps;
     __block NSRunningApplication *front;
-    __block BOOL sleeping, overview;
+    __block BOOL sleeping, overview = NO;
     BCMainSync(^{
         apps = NSWorkspace.sharedWorkspace.runningApplications;
         front = NSWorkspace.sharedWorkspace.frontmostApplication;
         sleeping = BCSleeping;
-        overview = BCOverview;
     });
     NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
     if ([session[@"CGSSessionScreenIsLocked"] boolValue]) sleeping = YES;
@@ -253,6 +252,9 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
             [order addObject:number];
             if (owner) [visibleOwners addObject:owner];
         }
+    }
+    if (!probe && BCPort.worker && !BCScene) {
+        BCMainSync(^{ overview = BCObserveSpace(overview); });
     }
     NSMutableArray *samples = [NSMutableArray array], *eligible = [NSMutableArray array];
     NSMutableDictionary *response = [@{@"screens":screens, @"apps":samples, @"present":present, @"order":order,

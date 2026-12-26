@@ -94,6 +94,7 @@ pub fn Session.remove_client(mut s: Session, slot: u64) {
     let .Some(i) = s.state.index(slot) else { return }
     let id = s.state.clients[i].desk
     if s.state.clients[i].mode == .Tile { s.untile(id, slot) }
+    let _ = s.transient.omissions.remove(s.state.clients[i].window)
     let _ = s.state.clients.try_remove(i)
     if s.state.desks[id].last == slot { s.state.desks[id].last = 0 }
     s.state.scratch.retain { n => n != slot }

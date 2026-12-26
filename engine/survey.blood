@@ -94,6 +94,7 @@ pub struct Detach {
 }
 
 pub struct Transients {
+    pub omissions: Map<Window, u64> = Map.new()
     pub handoff: Map<Window, u64> = Map.new()
     pub departing: Map<str, u64> = Map.new()
     pub pending_tab: Option<Detach> = .None
@@ -125,6 +126,19 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
     for w in sample.windows {
         if w.layer != 0 || !w.frame.valid() || w.id.app != sample.id { continue }
         let existing = s.state.physical(w.id)
+        // An outgoing native tab can remain in AXWindows after the incoming
+        // tab has been ordered in. Only coalesce a focused, new surface at
+        // the old slot's position. Other Spaces keep their own bindings.
+        if w.inactive && !w.minimized && !w.hidden && !w.fullscreen && s.transient.pending_tab.is_none() &&
+            existing is .Some(i) &&
+            sample.focused != 0 && sample.focused != w.id.window_id {
+            let incoming = Window { app: sample.id, window_id: sample.focused }
+            if s.state.physical(incoming).is_none() &&
+                sample.windows.find_index({ candidate => candidate.id == incoming && !candidate.suspended() &&
+                    !candidate.dialog && candidate.layer == 0 &&
+                    !s.config.disposition(sample.bundle, candidate.title, candidate.resizable, false).ignored &&
+                    s.evidence.matches(s.state.clients[i].slot, candidate.frame, 2) }).is_some() { continue }
+        }
         let tiled = if existing is .Some(i) { s.state.clients[i].mode == .Tile } else { false }
         let policy = s.config.disposition(sample.bundle, w.title, w.resizable && !w.dialog, tiled)
         if policy.ignored { continue }
@@ -151,17 +165,62 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
     windows
 }
 
+// Accessibility can briefly omit a window still listed by WindowServer.
+// Keep a bound tile or float in place during that interval. A focused new
+// tab can immediately replace its ordered-out predecessor. Otherwise allow
+// up to 300 ms for a tab and two seconds for a visible AX omission.
+priv fn hold_omissions(mut s: Session, scan: Survey) -> Set<App> {
+    let held: Set<App> = Set.new()
+    let pending: Map<Window, u64> = Map.new()
+    if !scan.present.is_empty() && !s.state.clients.is_empty() {
+        let present: Set<u32> = Set.new()
+        for id in scan.present { let _ = present.insert(id) }
+        let seen: Set<Window> = Set.new()
+        let fresh: Set<App> = Set.new()
+        for a in scan.apps {
+            if a.status != "complete" { continue }
+            for w in a.windows {
+                let _ = seen.insert(w.id)
+                if a.focused == w.id.window_id && s.state.physical(w.id).is_none() {
+                    let _ = fresh.insert(a.id)
+                }
+            }
+        }
+        for c in s.state.clients {
+            let w = c.window
+            if seen.contains(w) || !present.contains(w.window_id) { continue }
+            let .Some(i) = scan.sample(w.app) else {
+                // A recycled PID belongs to a different incarnation.
+                if scan.apps.find_index({ a => a.id.pid == w.app.pid }).is_none() { let _ = held.insert(w.app) }
+                continue
+            }
+            if scan.apps[i].status != "complete" { continue }
+            let visible = scan.order.contains(w.window_id)
+            if !visible && fresh.contains(w.app) { continue }
+            let since = s.transient.omissions.get(w) ?? s.now
+            let grace: u64 = if visible { 2000 } else { 300 }
+            // Keep the original start even when another omission from
+            // the same app outlasts this one. Never restart the deadline.
+            pending.insert(w, since)
+            if s.now < since + grace { let _ = held.insert(w.app) }
+        }
+    }
+    s.transient.omissions = move pending
+    held
+}
+
 pub fn Session.observe(mut s: Session, scan: Survey) -> Observation {
     s.transient.cycle += 1
     if s.transient.pending_tab is .Some(tab) && s.now > tab.until { s.transient.pending_tab = .None }
     s.transient.detached = .None
     let obs = Observation { cycle: s.transient.cycle, mouse_down: scan.mouse_down, applications: [] }
     let included: Set<App> = Set.new()
+    let held = hold_omissions(mut s, scan)
     for sample in scan.apps {
         if !included.insert(sample.id) { continue }
         if sample.status == "terminated" {
             obs.applications.push(.Terminated(sample.id))
-        } else if sample.status != "complete" {
+        } else if sample.status != "complete" || held.contains(sample.id) {
             obs.applications.push(.Unavailable { app: sample.id, error: "Accessibility observation unavailable" })
         } else {
             let windows = live_windows(mut s, sample)
@@ -174,7 +233,10 @@ pub fn Session.observe(mut s: Session, scan: Survey) -> Observation {
     }
     if scan.complete {
         for c in s.state.clients {
-            if included.insert(c.window.app) { obs.applications.push(.Terminated(c.window.app)) }
+            if !included.insert(c.window.app) { continue }
+            if held.contains(c.window.app) {
+                obs.applications.push(.Unavailable { app: c.window.app, error: "application observation unavailable" })
+            } else { obs.applications.push(.Terminated(c.window.app)) }
         }
     }
     obs

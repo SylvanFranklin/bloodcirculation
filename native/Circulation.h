@@ -30,6 +30,8 @@ NSString *BCSystemRequest(NSString *op, NSString *body);
 NSString *BCUIRequest(NSString *op, NSString *body);
 NSString *BCInputRequest(NSString *op, NSString *body);
 NSString *BCWindowRequest(NSString *op, NSString *body);
+BOOL BCObserveSpace(BOOL shield);
+void BCCancelPointer(void);
 void BCObserveStart(void);
 void BCObserveRefresh(void);
 void BCObserveStop(void);

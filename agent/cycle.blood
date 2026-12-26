@@ -103,7 +103,12 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     if !a.automatic { return }
     let before = a.should_pause()
     a.st.backend.refresh(!interactive)?
-    if a.st.backend.scan.sleeping || a.st.backend.scan.overview { a.next_survey = now + 250; return }
+    if a.st.backend.scan.sleeping || a.st.backend.scan.overview {
+        a.st.stable = .None
+        a.clear_preview()
+        a.next_survey = now + 250
+        return
+    }
     if !before && a.should_pause() {
         a.auto_paused = true
         a.pause(false)
@@ -142,6 +147,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
         a.journal.record(a.st, false)
     }
     if a.st.session.transient.handoff.len() > 0 { a.next_survey = now + 150 }
+    if a.st.session.transient.omissions.len() > 0 { a.next_survey = now + 75 }
     if a.st.session.transient.pending_tab.is_some() { a.next_survey = now + 32 }
     if a.remember_at > 0 && now >= a.remember_at {
         a.st.session.remember(a.st.dir, a.st.backend.scan, Files.millis(1))?
