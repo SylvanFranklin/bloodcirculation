@@ -10,6 +10,7 @@ pub fn Session.float_window(mut s: Session, slot: u64, pin: bool) fails { Proble
         let d = screen_at(s.screens, f.cx(), f.cy()) ?? s.state.display
         let active = s.state.lanes[d].active
         s.require_desk(active)?
+        if id != active { s.state.forget_focus(id, slot) }
         s.state.clients[i].desk = active
         s.state.display = d
         id = active
@@ -38,6 +39,7 @@ pub fn Session.float_window(mut s: Session, slot: u64, pin: bool) fails { Proble
     if next == .Tile {
         s.tile(id, slot)
         s.state.desks[id].last_tile = slot
+        if s.state.desks[id].fullscreen { s.state.remember_focus(id, slot) }
     }
     if slot == s.state.focused { s.raise_slot = slot }
     s.touch()
@@ -75,7 +77,7 @@ pub fn Session.scratchpad(mut s: Session, mark: bool) fails { Problem } {
             }
         }
         if s.state.clients[i].mode == .Tile { s.untile(origin, slot) }
-        if s.state.desks[origin].last == slot { s.state.desks[origin].last = 0 }
+        s.state.forget_focus(origin, slot)
         s.state.clients[i].mode = .Scratch
         s.state.clients[i].manual = true
         s.hide_scratch(slot)

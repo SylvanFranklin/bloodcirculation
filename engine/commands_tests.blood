@@ -165,3 +165,23 @@ test "fullscreen is reset when only a float remains" {
     assert !s.state.desks[1].fullscreen
     s.state.validate()?
 }
+
+test "a workspace remembers its float and the fallback tile separately from insertion focus" {
+    for finish in ["switch 1", "move 5", "scratchpad mark"] {
+        let s = new_session(parse_config("version=1\n[labs]\nscratchpad=true")?, test_screens(), 0)?
+        for slot in 1..=4 { example_add(mut s, slot, 1, .Tile); s.state.focus(slot) }
+        assert s.state.tiles(1) == [1, 2, 3, 4]
+        s.state.focus(1)
+        s.arrange()
+        for command in ["switch-target 1 --slot 3", "focus next", "float", "switch 2", "switch 1"] {
+            s.act(command)?
+        }
+        assert s.state.focused == 4 && s.state.desks[1].last == 3 && s.state.desks[1].last_float == 4
+        let restored: State = std.json.decode(std.json.encode(s.state))?
+        restored.validate()?
+        assert restored.preferred(1) == 4
+        s.act(finish)?
+        assert s.state.focused == 3
+        s.state.validate()?
+    }
+}

@@ -26,7 +26,10 @@ pub struct Lane {
 pub struct Desk {
     pub tree: Layout = Layout {}
     pub fullscreen: bool = false
+    // A visit to a float preserves the last tile as a fallback. The
+    // insertion anchor follows live focus even before a workspace visit.
     pub last: u64 = 0
+    pub last_float: u64 = 0
     pub last_tile: u64 = 0
     pub next_slot: u64 = 1
     pub enabled: bool = false
@@ -168,8 +171,25 @@ pub fn State.cycle_order(s: State, id: u64) -> Vec<u64> {
     out
 }
 
+pub fn State.remember_focus(mut s: State, id: u64, slot: u64) {
+    let .Some(i) = s.index(slot) else { return }
+    if s.clients[i].desk != id || !s.clients[i].listed() { return }
+    if s.clients[i].mode == .Tile {
+        s.desks[id].last = slot
+        s.desks[id].last_float = 0
+    } else { s.desks[id].last_float = slot }
+}
+
+pub fn State.forget_focus(mut s: State, id: u64, slot: u64) {
+    if s.desks[id].last == slot { s.desks[id].last = 0 }
+    if s.desks[id].last_float == slot { s.desks[id].last_float = 0 }
+}
+
 pub fn State.preferred(s: State, id: u64) -> u64 {
     if id == 0 || id >= s.desks.len() { return 0 }
+    let floating = s.desks[id].last_float
+    if floating != 0 && s.index(floating) is .Some(i) && s.clients[i].desk == id &&
+       s.clients[i].listed() && s.clients[i].mode != .Tile { return floating }
     let candidate = s.desks[id].last
     if s.index(candidate) is .Some(i) && s.clients[i].desk == id && s.clients[i].listed() {
         return candidate
@@ -212,7 +232,7 @@ pub fn State.focus(mut s: State, slot: u64) {
     if s.clients[i].mode != .Scratch && (s.clients[i].mode != .Pin || s.shown(id)) {
         s.record_visit(id)
         for j in 0..s.lanes.len() { if s.lanes[j].active == id { s.display = j; break } }
-        if s.desks[id].fullscreen { s.desks[id].last = slot }
+        if s.desks[id].fullscreen { s.remember_focus(id, slot) }
         if s.clients[i].mode == .Tile { s.desks[id].last_tile = slot }
     }
     s.focused = slot

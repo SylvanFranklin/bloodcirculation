@@ -28,7 +28,8 @@ test "repeat workspace cycles tiles and preserves floating focus on return" {
     s.show(1, 0, true, true)?
     assert s.state.focused == 3 && s.state.previous == 6
     s.show(1, 0, true, true)?
-    assert s.state.focused == 1
+    // Repeat from a float returns to the previously cycled tile.
+    assert s.state.focused == 2
     s.state.validate()?
 }
 

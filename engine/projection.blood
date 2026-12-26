@@ -71,6 +71,7 @@ pub fn Session.require_desk(s: Session, id: u64) fails { Problem } {
 }
 
 pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
+    if s.state.desks[id].last_float == slot { s.state.desks[id].last_float = 0 }
     if s.state.index(slot) is .Some(i) { s.state.number_tile(i) }
     let canvas = s.canvas(id)
     let near = s.state.desks[id].last_tile
@@ -87,7 +88,7 @@ pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
     let dwindle = s.dwindle()
     let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
     if s.state.desks[id].tree.empty() { s.state.desks[id].fullscreen = false }
-    if s.state.desks[id].last == slot { s.state.desks[id].last = 0 }
+    s.state.forget_focus(id, slot)
     if s.state.desks[id].last_tile == slot {
         s.state.desks[id].last_tile = 0
     }
@@ -99,7 +100,7 @@ pub fn Session.remove_client(mut s: Session, slot: u64) {
     if s.state.clients[i].mode == .Tile { s.untile(id, slot) }
     let _ = s.transient.omissions.remove(s.state.clients[i].window)
     let _ = s.state.clients.try_remove(i)
-    if s.state.desks[id].last == slot { s.state.desks[id].last = 0 }
+    s.state.forget_focus(id, slot)
     s.state.scratch.retain { n => n != slot }
     s.state.mru.retain { n => n != slot }
     if s.state.focused == slot { s.state.focused = 0 }
@@ -139,7 +140,7 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
     if current != 0 && current != id && s.state.index(s.state.focused) is .Some(i) &&
         s.state.clients[i].desk == current && s.state.clients[i].listed() &&
         (old == current || s.transient.guarded != .Some(s.state.clients[i].window)) {
-        s.state.desks[current].last = s.state.focused
+        s.state.remember_focus(current, s.state.focused)
     }
     if target != 0 {
         let .Some(i) = s.state.index(target) else { fail problem("unknown window or slot") }
@@ -157,7 +158,7 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
             let favorite = s.state.desks[id].last
             chosen = if !tiles.contains(s.state.focused) && tiles.contains(favorite) { favorite }
                      else { next_member(tiles, s.state.focused, false, true) }
-            if chosen != s.state.focused { s.state.desks[id].last = chosen }
+            if chosen != s.state.focused { s.state.remember_focus(id, chosen) }
         }
     }
     s.state.record_visit(id)
@@ -233,7 +234,7 @@ pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fail
             (source != dest && s.state.clients[i].scratch_shown) { .Float } else { .Tile }
         s.state.clients[i].scratch_shown = false
     }
-    if s.state.desks[source].last == slot { s.state.desks[source].last = 0 }
+    s.state.forget_focus(source, slot)
     if manual && s.now <= s.state.clients[i].opened + 120000 { s.state.clients[i].moved = true }
     s.state.clients[i].desk = dest
     if s.state.clients[i].mode == .Tile {

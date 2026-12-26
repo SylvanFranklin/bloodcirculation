@@ -126,7 +126,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
     }
     if focus != 0 {
         s.choose(focus, true)
-        if s.state.index(focus) is .Some(i) && s.state.clients[i].desk == id { s.state.desks[id].last = focus }
+        s.state.remember_focus(id, focus)
     } else if s.state.focused == 0 {
         // The old display may have revealed the very window macOS still
         // reports. Only an explicit empty choice suppresses that focus.
@@ -204,7 +204,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             let dest = if s.state.index(picked) is .Some(i) { s.state.clients[i].desk }
                        else { s.resolve(a.desk, s.state.display) }
             s.activate(dest, picked, false, true)?
-            if picked != 0 { s.state.desks[dest].last = picked }
+            if picked != 0 { s.state.remember_focus(dest, picked) }
         }
         "back-and-forth" => {
             let prev = s.state.previous
@@ -244,7 +244,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                 }
                 if reveal {
                     s.show(dest, slot, false, true)?
-                    s.state.desks[dest].last = slot
+                    s.state.remember_focus(dest, slot)
                 }
             }
         }
