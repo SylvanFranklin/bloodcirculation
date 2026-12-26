@@ -65,23 +65,31 @@ pub fn Station.focus(mut st: Station) needs { Bridge } fails { Problem } {
         request.raise = true
     }
     st.backend.focus(request)?
+    if request.warp != "off" && !st.backend.scan.mouse_down {
+        st.session.transient.pointer_display = .Some(d)
+    }
     if request.id.is_some() { st.session.transient.external = request.id }
 }
 
 pub struct Checkpoint {
     pub state: State
+    pub guarded: Option<Window>
+    pub focus_until: u64
     pub launch_id: u64
     pub launch_at: u64
     pub launch_bundle: str
 }
 
 pub fn Station.begin(st: Station) -> Checkpoint {
-    Checkpoint { state: st.session.state.clone(), launch_id: st.session.launch_id, launch_at: st.session.launch_at,
+    Checkpoint { state: st.session.state.clone(), guarded: st.session.transient.guarded,
+                 focus_until: st.session.transient.focus_until, launch_id: st.session.launch_id, launch_at: st.session.launch_at,
                  launch_bundle: st.session.launch_bundle.clone() }
 }
 
 priv fn rollback(mut st: Station, move old: Checkpoint) {
     st.session.state = move old.state
+    st.session.transient.guarded = old.guarded
+    st.session.transient.focus_until = old.focus_until
     st.session.launch_id = old.launch_id
     st.session.launch_bundle = move old.launch_bundle
     st.session.launch_at = old.launch_at
@@ -123,17 +131,17 @@ pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } 
 }
 
 pub fn Station.perform_with(mut st: Station, action: Action, write: Option<ConfigWrite>) needs { Bridge, Files } fails { Problem } {
-    // A click on a pinned float can precede the next AX observation.
-    // Record the display it is on even if there is no earlier workspace.
+    // A click can precede the next AX observation. Record its display
+    // even if there is no previous workspace for the command to visit.
     if action.verb == "back-and-forth" && st.session.state.index(st.session.state.focused) is .Some(i) &&
-        st.session.state.clients[i].mode == .Pin {
+        st.session.state.visible(st.session.state.clients[i]) &&
+        st.session.transient.guarded != .Some(st.session.state.clients[i].window) {
         let f = st.session.state.clients[i].target
-        if screen_at(st.session.screens, f.cx(), f.cy()) is .Some(d) && st.session.state.lanes[d].active != 0 {
-            if st.session.state.history_ready && st.session.state.display != d {
-                st.session.state.previous = st.session.state.active()
-            }
+        let d = st.session.monitor(st.session.state.clients[i].desk)
+        if st.session.state.clients[i].mode == .Pin { d = screen_at(st.session.screens, f.cx(), f.cy()) ?? d }
+        if st.session.state.lanes[d].active != 0 {
+            st.session.state.record_visit(st.session.state.lanes[d].active)
             st.session.state.display = d
-            st.session.state.history_ready = true
         }
     }
     let old = st.begin()

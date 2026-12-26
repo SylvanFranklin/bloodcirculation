@@ -82,7 +82,9 @@ pub struct State {
     pub previous: u64 = 0
     pub mru: Vec<u64> = []
     pub tile_mru: Vec<u64> = []
-    pub history_ready: bool = false
+    // The last requested workspace can differ from the focused window's
+    // display after a move reveals the application that retained AX focus.
+    pub visit: u64 = 0
     // A chosen empty workspace can leave macOS reporting a window on
     // another display. Keep it out of subsequent window commands.
     pub empty_choice: bool = false
@@ -189,6 +191,17 @@ pub fn State.remember_tile(mut s: State, slot: u64) {
     }
 }
 
+pub fn State.record_visit(mut s: State, id: u64) {
+    if id == 0 || s.visit == id { return }
+    if s.visit != 0 { s.previous = s.visit }
+    else {
+        for lane in s.lanes {
+            if lane.active == id && lane.previous != id { s.previous = lane.previous; break }
+        }
+    }
+    s.visit = id
+}
+
 pub fn State.focus(mut s: State, slot: u64) {
     s.empty_choice = false
     s.directed_empty = false
@@ -197,8 +210,7 @@ pub fn State.focus(mut s: State, slot: u64) {
     let id = s.clients[i].desk
     if !s.visible(s.clients[i]) { return }
     if s.clients[i].mode != .Scratch && (s.clients[i].mode != .Pin || s.shown(id)) {
-        if id != s.active() && s.active() != 0 && s.history_ready { s.previous = s.active() }
-        s.history_ready = true
+        s.record_visit(id)
         for j in 0..s.lanes.len() { if s.lanes[j].active == id { s.display = j; break } }
         if s.desks[id].fullscreen { s.desks[id].last = slot }
         if s.clients[i].mode == .Tile { s.desks[id].last_tile = slot }
@@ -213,7 +225,7 @@ pub fn State.focus(mut s: State, slot: u64) {
 pub fn State.validate(s: State) fails { Problem } {
     s.model.validate()?
     if s.version != 1 || s.desks.len() != LAST_DESK + 1 || s.lanes.is_empty() || s.lanes.len() > 8 ||
-        s.display >= s.lanes.len() || s.previous > LAST_DESK || s.revision > 9007199254740991 ||
+        s.display >= s.lanes.len() || s.previous > LAST_DESK || s.visit > LAST_DESK || s.revision > 9007199254740991 ||
         s.model.next_slot_id == 0 || s.model.next_slot_id > 9007199254740991 {
         fail problem("invalid workspace state header")
     }

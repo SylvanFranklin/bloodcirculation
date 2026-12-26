@@ -37,6 +37,7 @@ pub struct Survey {
     pub apps: Vec<Sample> = []
     pub frontmost: Option<App> = .None
     pub focused: Option<Window> = .None
+    pub pointer_display: Option<u64> = .None
     pub mouse_down: bool = false
     pub overview: bool = false
     pub complete: bool = true
@@ -100,6 +101,10 @@ pub struct Transients {
     pub pending_tab: Option<Detach> = .None
     pub detached: Option<Window> = .None
     pub external: Option<Window> = .None
+    pub pointer_display: Option<u64> = .None
+    // Until the next confirmed observation, a window left behind by a
+    // switch is not reliable evidence of where the user entered a float.
+    pub guarded: Option<Window> = .None
     pub focus_until: u64 = 0
     pub cycle: u64 = 0
 }

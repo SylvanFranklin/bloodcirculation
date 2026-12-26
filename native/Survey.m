@@ -217,10 +217,12 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
     NSArray *screens = BCScreens();
     __block NSArray<NSRunningApplication *> *apps;
     __block NSRunningApplication *front;
+    __block CGPoint pointer = CGPointZero;
     __block BOOL sleeping, overview = NO;
     BCMainSync(^{
         apps = NSWorkspace.sharedWorkspace.runningApplications;
         front = NSWorkspace.sharedWorkspace.frontmostApplication;
+        pointer = BCPointer();
         sleeping = BCSleeping;
     });
     NSDictionary *session = CFBridgingRelease(CGSessionCopyCurrentDictionary());
@@ -261,6 +263,12 @@ NSString *BCSurvey(BOOL interactive, BOOL probe) {
                 @"sleeping":BCB(sleeping), @"overview":BCB(overview), @"complete":BCB(!sleeping && !overview),
                 @"mouse_down":BCB(CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState,kCGMouseButtonLeft))}
                                 mutableCopy];
+    for (NSUInteger i = 0; i < screens.count; ++i) {
+        if (CGRectContainsPoint(BCRect(screens[i][@"bounds"]), pointer)) {
+            response[@"pointer_display"] = @(i);
+            break;
+        }
+    }
     BCDict foreground = BCAppIdentity(front);
     if (foreground) response[@"frontmost"] = foreground;
     if (sleeping || overview) return BCJSON(response);

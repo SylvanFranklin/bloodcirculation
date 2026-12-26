@@ -9,13 +9,18 @@ pub struct FocusTarget {
 pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: bool) -> FocusTarget {
     let id = source
     let located = false
-    if slot == 0 && !s.state.history_ready && s.transient.external is .Some(w) &&
+    if slot == 0 && s.state.visit == 0 && s.transient.pointer_display is .Some(n) &&
+       n < s.state.lanes.len() && s.state.lanes[n].active != 0 {
+        id = s.state.lanes[n].active
+        located = true
+    }
+    if slot == 0 && !located && s.state.visit == 0 && s.transient.external is .Some(w) &&
         s.state.physical(w) is .Some(i) && s.state.clients[i].listed() {
         let d = s.monitor(s.state.clients[i].desk)
         id = s.state.lanes[d].active
         located = id != 0
     }
-    if slot == 0 && !s.state.history_ready && !located {
+    if slot == 0 && s.state.visit == 0 && !located {
         // With no recorded workspace, the first directional command
         // recovers focus on the first display that still owns a tile.
         for lane in s.state.lanes {
@@ -28,21 +33,23 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
         }
         return FocusTarget {}
     }
-    let pin_away = false
-    if s.state.index(slot) is .Some(i) && s.state.clients[i].mode == .Pin {
+    let away = s.state.index(slot) is .Some(k) && s.state.clients[k].mode != .Tile &&
+        s.transient.guarded == .Some(s.state.clients[k].window)
+    if !away && s.state.index(slot) is .Some(i) && s.state.clients[i].mode == .Pin {
         if !s.state.shown(s.state.clients[i].desk) {
-            pin_away = true
-            if !s.state.history_ready { id = s.state.lanes[s.monitor(s.state.clients[i].desk)].active }
+            away = true
+            if s.state.visit == 0 { id = s.state.lanes[s.monitor(s.state.clients[i].desk)].active }
         } else {
             let f = s.state.clients[i].target
             if screen_at(s.screens, f.cx(), f.cy()) is .Some(n) { id = s.state.lanes[n].active }
         }
     }
+    if (away || slot == 0) && s.state.shown(s.state.visit) { id = s.state.visit }
     let d = s.monitor(id)
     let origin = s.area(id)
     let local = s.projection(id)
     let tiled = false
-    if !pin_away && s.state.index(slot) is .Some(i) {
+    if !away && s.state.index(slot) is .Some(i) {
         tiled = s.state.clients[i].mode == .Tile
         origin = s.state.clients[i].target
         if !origin.valid() { origin = s.state.clients[i].frame }
@@ -52,7 +59,7 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
         let tiles = s.state.tiles(id)
         if tiles.contains(slot) { adjacent = next_member(tiles, slot, leading_direction(dir), false) }
     } else {
-        adjacent = if recent { neighbor(local, origin, dir, s.state.tile_mru) } else { neighbor(local, origin, dir, []) }
+        adjacent = if recent && tiled { neighbor(local, origin, dir, s.state.tile_mru) } else { neighbor(local, origin, dir, []) }
     }
     if adjacent != 0 { return FocusTarget { desk: id, slot: adjacent } }
     let choices: Vec<SlotFrame> = []
@@ -91,6 +98,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
     let dest = s.next_display(source, arg)?
     if source == dest { return }
     let focus = s.state.focused
+    if !s.state.per_display || canonical(id) > 10 { s.state.record_visit(id) }
     let previous = s.state.previous
     let empty_choice = s.state.empty_choice
     let directed = s.state.directed_empty
@@ -132,6 +140,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         }
     }
     // The same workspace kept focus, even when the destination was occupied.
+    s.state.visit = id
     s.state.previous = previous
 }
 
@@ -199,8 +208,18 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
         }
         "back-and-forth" => {
             let prev = s.state.previous
-            if prev == 0 || prev == id || !s.state.desks[prev].enabled { fail problem("no previous workspace") }
-            if !s.state.shown(prev) || s.state.preferred(prev) != 0 { s.show(prev, 0, false, true)? }
+            if prev == 0 || prev == s.state.visit || !s.state.desks[prev].enabled { fail problem("no previous workspace") }
+            if !s.state.shown(prev) || s.state.preferred(prev) != 0 {
+                let favorite = if s.state.shown(prev) { s.state.preferred(prev) } else { 0 }
+                s.show(prev, favorite, false, true)?
+                if s.state.focused == 0 && s.transient.external is .Some(w) &&
+                    s.state.physical(w) is .Some(i) && s.state.visible(s.state.clients[i]) {
+                    let prior = s.state.previous
+                    s.state.focus(s.state.clients[i].slot)
+                    s.state.visit = prev
+                    s.state.previous = prior
+                }
+            }
         }
         "move-workspace" => move_workspace(mut s, a.arg)?
         "move" | "move-tab" => {
@@ -220,7 +239,8 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                 if dest != s.state.clients[i].desk {
                     if reveal { s.state.focused = 0 }
                     s.relocate(slot, dest, true)?
-                    if s.state.shown(dest) { s.choose(slot, true) }
+                    if s.state.shown(dest) { s.state.remember_tile(slot); s.choose(slot, true) }
+                    else if s.raise_slot != 0 { s.warp = true }
                 }
                 if reveal {
                     s.show(dest, slot, false, true)?

@@ -5,6 +5,7 @@ pub fn Session.float_window(mut s: Session, slot: u64, pin: bool) fails { Proble
     let id = s.state.clients[i].desk
     let mode = s.state.clients[i].mode
     if mode == .Pin {
+        if s.state.clients[i].rule.pinned { fail problem("focused window is pinned by a window rule") }
         let f = s.state.clients[i].target
         let d = screen_at(s.screens, f.cx(), f.cy()) ?? s.state.display
         let active = s.state.lanes[d].active
@@ -96,6 +97,8 @@ pub fn Session.scratchpad(mut s: Session, mark: bool) fails { Problem } {
     s.state.clients[i].floating = area.centered(w, h)
     s.state.clients[i].desk = id
     s.state.clients[i].scratch_shown = true
+    s.transient.guarded = .None
+    s.state.record_visit(id)
     s.choose(slot, false)
     s.touch()
 }

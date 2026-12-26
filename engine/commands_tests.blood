@@ -146,7 +146,7 @@ test "a chosen empty workspace never moves the stale focused window" {
     let s = new_session(Config {}, test_screens(), 0)?
     example_add(mut s, 1, 6, .Tile)
     s.state.focus(1)
-    s.state.history_ready = false
+    s.state.visit = 0
     s.transient.external = .Some(example_window(1))
     s.act("switch 2")?
     assert s.state.empty_choice && s.state.focused == 0

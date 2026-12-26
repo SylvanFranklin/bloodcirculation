@@ -87,6 +87,7 @@ pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
     let dwindle = s.dwindle()
     let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
     if s.state.desks[id].tree.empty() { s.state.desks[id].fullscreen = false }
+    if s.state.desks[id].last == slot { s.state.desks[id].last = 0 }
     if s.state.desks[id].last_tile == slot {
         s.state.desks[id].last_tile = 0
     }
@@ -109,7 +110,10 @@ pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
     let reported = s.transient.external == s.state.window(slot)
     if slot != 0 && (!reported || s.state.focused != 0) { s.state.remember_tile(slot) }
     s.state.focus(slot)
-    if slot == 0 && !s.state.history_ready { s.state.display = 0 }
+    if slot == 0 {
+        if s.state.visit == 0 { s.state.display = 0 }
+        else if s.state.shown(s.state.visit) { s.state.display = s.monitor(s.state.visit) }
+    }
     s.raise_slot = s.state.focused
     s.warp = explicit
     s.transient.focus_until = s.now + 350
@@ -118,10 +122,11 @@ pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
 // A handoff after hiding a window does not count as a workspace visit.
 // In particular it cannot seed the first back-and-forth destination.
 pub fn Session.handoff(mut s: Session, slot: u64) {
-    let ready = s.state.history_ready
+    let visit = s.state.visit
     let previous = s.state.previous
+    s.transient.guarded = s.transient.external
     s.choose(slot, false)
-    s.state.history_ready = ready
+    s.state.visit = visit
     s.state.previous = previous
 }
 
@@ -132,7 +137,8 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
     let old = s.state.lanes[d].active
     let chosen = target
     if current != 0 && current != id && s.state.index(s.state.focused) is .Some(i) &&
-        s.state.clients[i].desk == current && s.state.clients[i].listed() {
+        s.state.clients[i].desk == current && s.state.clients[i].listed() &&
+        (old == current || s.transient.guarded != .Some(s.state.clients[i].window)) {
         s.state.desks[current].last = s.state.focused
     }
     if target != 0 {
@@ -154,11 +160,7 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
             if chosen != s.state.focused { s.state.desks[id].last = chosen }
         }
     }
-    if !s.state.history_ready {
-        let prior = s.state.lanes[d].previous
-        if prior != id { s.state.previous = prior }
-    } else if current != 0 && current != id { s.state.previous = current }
-    s.state.history_ready = true
+    s.state.record_visit(id)
     s.state.display = d
     s.state.desks[id].last_shown = s.state.revision + 1
     // An application can keep keyboard focus while parked. Returning to
@@ -167,15 +169,24 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit:
        s.state.physical(reported) is .Some(i) && s.state.clients[i].desk == id &&
        s.state.clients[i].listed() { chosen = s.state.clients[i].slot }
     if chosen == 0 { chosen = s.state.preferred(id) }
-    if chosen == 0 && s.state.index(s.state.focused) is .Some(i) &&
-        s.state.clients[i].mode == .Pin && s.monitor(s.state.clients[i].desk) == d {
-        chosen = s.state.focused
+    if chosen == 0 && s.state.index(s.state.focused) is .Some(i) && s.state.clients[i].mode == .Pin {
+        let f = s.state.clients[i].target
+        if (screen_at(s.screens, f.cx(), f.cy()) ?? s.monitor(s.state.clients[i].desk)) == d {
+            chosen = s.state.focused
+        }
     }
     if current == id && !cycle && target == 0 {
         if s.state.index(s.state.focused) is .Some(i) && s.state.visible(s.state.clients[i]) &&
             s.state.clients[i].desk == id { chosen = s.state.focused }
     }
+    s.transient.guarded = s.transient.external
+    if s.transient.external is .Some(w) && s.state.physical(w) is .Some(i) &&
+        s.state.clients[i].desk == id && s.state.clients[i].listed() { s.transient.guarded = .None }
+    let prior = s.state.previous
     s.choose(chosen, explicit)
+    s.state.display = d
+    s.state.visit = id
+    s.state.previous = prior
     s.touch()
 }
 

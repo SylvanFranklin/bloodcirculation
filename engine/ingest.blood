@@ -177,6 +177,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     if !lost && s.now < s.transient.focus_until && s.state.focused != 0 &&
         s.state.window(s.state.focused) != current { return }
     s.transient.external = current
+    if current != s.transient.guarded || s.now >= s.transient.focus_until { s.transient.guarded = .None }
     if lost {
         let next = s.state.preferred(s.state.active())
         s.choose(next, false)
@@ -192,7 +193,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
             s.state.focus(slot)
             if first_focus {
                 s.state.previous = 0
-                s.state.history_ready = false
+                s.state.visit = 0
             }
             s.state.remember_tile(slot)
             s.touch()
@@ -214,7 +215,8 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
 
 pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Problem } {
     let topology = scan.screens != s.screens
-    if topology { s.set_screens(scan.screens)? }
+    if topology { s.set_screens(scan.screens)?; s.transient.pointer_display = .None }
+    if scan.pointer_display is .Some(d) && d < s.screens.len() { s.transient.pointer_display = .Some(d) }
     if scan.overview { return [] }
     if scan.mouse_down {
         s.transient.cycle += 1
