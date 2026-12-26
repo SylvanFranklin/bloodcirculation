@@ -276,38 +276,14 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
         "move-app" => {
             if !s.state.has_bundle(a.arg) { fail problem("No managed window found for ${a.arg}") }
             let dest = s.resolve(a.desk, s.state.display)
-            s.require_desk(dest)?
-            let slots: Vec<u64> = []
-            for desk in s.state.desks {
-                for n in desk.tree.slots() { slots.push(n) }
+            s.send_bundle(a.arg, dest)?
+        }
+        "return-apps-home" => {
+            let display = s.state.display
+            for item in s.home_moves() {
+                let dest = s.resolve(item.workspace.id, display)
+                s.send_bundle(item.bundle_id, dest)?
             }
-            for n in s.state.float_order(0) { slots.push(n) }
-            let focused = s.state.focused
-            let sending_focus = false
-            let arrived: u64 = 0
-            for key in slots {
-                let .Some(i) = s.state.index(key) else { continue }
-                if s.state.clients[i].bundle != a.arg { continue }
-                if dest == s.state.clients[i].desk { continue }
-                if key == focused && s.state.clients[i].mode != .Pin {
-                    sending_focus = true
-                    s.state.focused = 0
-                }
-                s.relocate(key, dest, true)?
-                if s.state.shown(dest) {
-                    s.state.remember_tile(key)
-                    if s.state.desks[dest].fullscreen && s.state.clients[i].mode == .Tile {
-                        s.state.remember_focus(dest, key)
-                    }
-                } else if s.state.clients[i].mode != .Pin && !s.state.clients[i].exempt {
-                    s.transient.guarded = .Some(s.state.clients[i].window)
-                }
-                arrived = key
-            }
-            // A visible destination brings each arrival forward. Request
-            // only the final focus once the complete batch has landed.
-            if arrived != 0 && s.state.shown(dest) { s.choose(arrived, false) }
-            else if sending_focus { s.handoff(s.state.preferred(id)) }
         }
         "focus" => {
             if is_step(a.arg) {

@@ -1,0 +1,66 @@
+namespace bloodcirculation
+
+@derive(std.Json, Eq)
+pub struct HomeMove {
+    pub bundle_id: str
+    pub workspace: Address
+    pub windows: u64
+}
+
+// A bundle move cannot implement a title-specific rule. Use the first
+// unconditional route per bundle, skipping absent and already placed apps.
+pub fn Session.home_moves(s: Session) -> Vec<HomeMove> {
+    let seen: Set<str> = Set.new()
+    let moves: Vec<HomeMove> = []
+    for rule in s.config.rules {
+        if rule.action != "route" || rule.title.is_some() || rule.title_contains.is_some() { continue }
+        let .Some(bundle) = rule.bundle_id else { continue }
+        let .Some(workspace) = rule.workspace else { continue }
+        if !seen.insert(bundle.clone()) { continue }
+        let dest = s.resolve(workspace.id, s.state.display)
+        if !s.manages(dest) { continue }
+        let count: u64 = 0
+        for c in s.state.clients {
+            if c.bundle == bundle && c.desk != dest && (c.mode != .Scratch || c.scratch_shown) { count += 1 }
+        }
+        if count != 0 { moves.push(HomeMove { bundle_id: bundle.clone(), workspace, windows: count }) }
+    }
+    moves.sort_by { a, b => std.Ord.cmp(a.bundle_id, b.bundle_id) }
+    moves
+}
+
+pub fn Session.send_bundle(mut s: Session, bundle: str, dest: u64) fails { Problem } {
+    let id = s.state.active()
+    s.require_desk(dest)?
+    let slots: Vec<u64> = []
+    for desk in s.state.desks {
+        for n in desk.tree.slots() { slots.push(n) }
+    }
+    for n in s.state.float_order(0) { slots.push(n) }
+    let focused = s.state.focused
+    let sending_focus = false
+    let arrived: u64 = 0
+    for key in slots {
+        let .Some(i) = s.state.index(key) else { continue }
+        if s.state.clients[i].bundle != bundle { continue }
+        if dest == s.state.clients[i].desk { continue }
+        if key == focused && s.state.clients[i].mode != .Pin {
+            sending_focus = true
+            s.state.focused = 0
+        }
+        s.relocate(key, dest, true)?
+        if s.state.shown(dest) {
+            s.state.remember_tile(key)
+            if s.state.desks[dest].fullscreen && s.state.clients[i].mode == .Tile {
+                s.state.remember_focus(dest, key)
+            }
+        } else if s.state.clients[i].mode != .Pin && !s.state.clients[i].exempt {
+            s.transient.guarded = .Some(s.state.clients[i].window)
+        }
+        arrived = key
+    }
+    // A visible destination brings each arrival forward. Request
+    // only the final focus once the complete batch has landed.
+    if arrived != 0 && s.state.shown(dest) { s.choose(arrived, false) }
+    else if sending_focus { s.handoff(s.state.preferred(id)) }
+}

@@ -1,0 +1,76 @@
+namespace bloodcirculation
+
+test "return apps home moves each running bundle once and skips title rules and absent apps" {
+    let cfg = parse_config(r##"version=1
+[[rules]]
+bundle_id="example.3"
+title_contains="Preview"
+action="route"
+workspace=5
+[[rules]]
+bundle_id="example.3"
+action="route"
+workspace="A"
+[[rules]]
+bundle_id="example.3"
+action="route"
+workspace=4
+[[rules]]
+bundle_id="example.1"
+action="route"
+workspace=2
+[[rules]]
+bundle_id="example.4"
+title="Only this window"
+action="route"
+workspace=3
+[[rules]]
+bundle_id="example.Absent"
+action="route"
+workspace=7"##)?
+    let s = new_session(move cfg, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Float)
+    s.state.clients[1].bundle = "example.1"
+    example_add(mut s, 3, 6, .Tile)
+    example_add(mut s, 4, 1, .Tile)
+    s.state.focus(1)
+    assert s.home_moves() == [HomeMove { bundle_id: "example.1", workspace: address(2), windows: 2 },
+                              HomeMove { bundle_id: "example.3", workspace: address(11), windows: 1 }]
+    s.act("return-apps-home")?
+    assert s.home_moves().is_empty()
+    assert s.state.clients[0].desk == 2 && s.state.clients[1].desk == 2
+    assert s.state.clients[2].desk == 11 && s.state.clients[3].desk == 1
+    assert s.state.focused == 4 && s.state.clients[1].mode == .Float
+    s.state.validate()?
+    assert (try parse_action("return-apps-home --follow", false)).is_err()
+}
+
+test "return apps home preview is read-only and the batch rolls back on a refused park" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-homes")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let file = "$dir/config.toml"
+        save_state(file, "version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='route'\nworkspace=2")?
+        let a = Agent { st, config_path: file.clone(), journal: Journal { path: "$dir/journal.jsonl" }, automatic: true }
+        a.refresh_config()?
+        let old = std.json.encode(a.st.session.state)
+        let counts = a.st.backend.writes
+        let preview = a.control(parse_action("return-apps-home --dry-run", false)?)?
+        assert preview.contains("com.example.Editor") && a.st.backend.writes == counts
+        assert old == std.json.encode(a.st.session.state)
+        a.st.backend.blocked.push(mock_window(11,101))
+        let action = parse_action("return-apps-home", false)?
+        assert (try a.control(action)).is_err()
+        assert a.st.session.state.clients[0].desk == 1
+        a.st.backend.blocked.clear()
+        let done = a.control(action)?
+        assert done == preview
+        assert a.st.session.state.clients[0].desk == 2
+        assert a.st.session.home_moves().is_empty()
+        a.st.session.state.validate()?
+    }
+}

@@ -184,6 +184,8 @@ Workspaces:
   move-tab <workspace> [--follow]
                              Send the focused window's active tab to a workspace as its own window
   move-app <bundle-id> <ws>  Move an application's windows to a workspace
+  return-apps-home [--dry-run]
+                             Apply the first unconditional route per open app in one layout pass
 
 Windows & layout:
   focus <left|down|up|right|next|prev>

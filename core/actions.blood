@@ -36,6 +36,7 @@ pub fn parse_action(line: str, binding: bool) -> Action fails { Problem } {
             _ => ()
         }
     }
+    if !binding && verb == "return-apps-home" && (n == 1 || (n == 2 && a.arg == "--dry-run")) { return a }
     if verb == "move-workspace" {
         a.arg = if n == 1 { "next" } else { line.trim()[14..].trim() }
         return a

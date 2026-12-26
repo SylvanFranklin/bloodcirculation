@@ -101,6 +101,16 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Brid
 pub fn Agent.control(mut a: Agent, action: Action) -> str needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     let v = action.verb.clone()
     match v {
+        "return-apps-home" => {
+            if action.arg == "--dry-run" { return std.json.encode(a.st.session.home_moves()) }
+            if !a.automatic || a.holds_input() { fail problem("automatic tiling is not ready") }
+            a.refresh_config()?
+            if !a.config_ok { fail problem("fix the configuration before returning apps home") }
+            a.cycle(true)?
+            let moves = a.st.session.home_moves()
+            if !moves.is_empty() { a.input(action)? }
+            return std.json.encode(moves)
+        }
         "status" => return std.json.encode(a.status())
         "settings" => return std.json.encode(a.settings())
         "debug" => return std.json.encode(a.st.debug())

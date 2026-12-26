@@ -107,7 +107,19 @@ priv fn commit_action(mut st: Station, move old: Checkpoint, write: Option<Confi
     st.stable = .None
     let outcome = try {
         st.session.state.validate()?
+        let failures = st.failures
         st.present(true)?
+        // A switch can retry a reluctant window later. An explicit move
+        // must not report success when that very window refused to leave.
+        if st.failures != failures {
+            for c in st.session.state.clients {
+                if c.suspended || c.exempt || st.session.state.visible(c) ||
+                    !on_screen(st.session.screens, c.frame) { continue }
+                if old.state.physical(c.window) is .Some(i) && old.state.clients[i].desk != c.desk {
+                    fail problem("window could not be parked in the destination workspace")
+                }
+            }
+        }
         st.session.persist(st.dir)?
         if write is .Some(w) { w.commit()? }
     }
