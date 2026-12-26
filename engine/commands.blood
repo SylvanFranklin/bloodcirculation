@@ -1,0 +1,195 @@
+namespace bloodcirculation
+
+@derive(Copy)
+pub struct FocusTarget {
+    pub desk: u64 = 0
+    pub slot: u64 = 0
+}
+
+pub fn Session.direction(s: Session, id: u64, slot: u64, dir: str, recent: bool) -> FocusTarget {
+    let d = s.monitor(id)
+    let origin = s.area(id)
+    let local = s.projection(id)
+    if s.state.index(slot) is .Some(i) {
+        origin = s.state.clients[i].target
+        if !origin.valid() { origin = s.state.clients[i].frame }
+    }
+    let adjacent: u64 = 0
+    if s.state.desks[id].fullscreen {
+        let tiles = s.state.tiles(id)
+        if tiles.contains(slot) { adjacent = next_member(tiles, slot, leading_direction(dir), false) }
+    } else {
+        adjacent = if recent { neighbor(local, origin, dir, s.state.mru) } else { neighbor(local, origin, dir, []) }
+    }
+    if adjacent != 0 { return FocusTarget { desk: id, slot: adjacent } }
+    let choices: Vec<SlotFrame> = []
+    for n in 0..s.screens.len() {
+        if n != d && s.state.lanes[n].active != 0 {
+            choices.push(SlotFrame { key: s.state.lanes[n].active, value: s.screens[n].display.frame })
+        }
+    }
+    let dest = neighbor(choices, s.screens[d].display.frame, dir, [])
+    if dest == 0 { return FocusTarget {} }
+    let other = s.projection(dest)
+    let target = neighbor(other, origin, dir, [])
+    if target == 0 { target = closest(other, origin) }
+    if target == 0 || s.state.desks[dest].fullscreen { target = s.state.preferred(dest) }
+    FocusTarget { desk: dest, slot: target }
+}
+
+priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
+    let source = s.state.display
+    let id = s.state.active()
+    s.require_desk(id)?
+    let dest = s.next_display(source, arg)?
+    if source == dest { return }
+    let focus = s.state.focused
+    let replacement = s.replacement(source, id, s.state.lanes[source].previous)
+    let full = s.state.desks[id].fullscreen
+    if s.state.per_display && canonical(id) <= 10 {
+        let next = local_id(canonical(id), dest)
+        let order = s.state.cycle_order(id)
+        for c in s.state.clients {
+            if c.desk == id && !order.contains(c.slot) { order.push(c.slot) }
+        }
+        for slot in order { s.relocate(slot, next, true)? }
+        if full { s.state.desks[next].fullscreen = true }
+        if replacement != 0 { s.state.lanes[source].active = replacement }
+        s.show(next, 0, false, true)?
+    } else {
+        s.state.desks[id].monitor = s.screens[dest].display.id.clone()
+        s.state.lanes[source].active = replacement
+        s.state.lanes[source].previous = 0
+        s.show(id, 0, false, true)?
+    }
+    if focus != 0 { s.choose(focus, true) }
+}
+
+priv fn target_slot(s: Session, a: Action) -> u64 fails { Problem } {
+    if a.arg.is_empty() { return 0 }
+    for c in s.state.clients {
+        if canonical(c.desk) != a.desk { continue }
+        if a.arg == "--window" && c.window.window_id.to_u64() == a.value { return c.slot }
+        if a.arg == "--slot" && c.slot == a.value && c.mode == .Tile { return c.slot }
+    }
+    fail problem("window or slot not found on workspace ${label(a.desk)}")
+}
+
+priv fn destination(s: Session, a: Action, current: u64, all: bool) -> u64 {
+    let d = s.monitor(current)
+    if is_step(a.arg) { return next_member(s.ordered(d, !all), current, a.arg == "prev", false) }
+    s.resolve(a.desk, d)
+}
+
+priv fn split_edit(mut s: Session, slot: u64, id: u64, a: Action) fails { Problem } {
+    if s.state.desks[id].fullscreen { fail problem("exit Fullscreen Layout before editing the split") }
+    let canvas = s.canvas(id)
+    if s.state.desks[id].tree.find(slot) == 0 { fail problem("focused window is not a tile") }
+    if a.verb == "move-direction" {
+        let dest = s.direction(id, slot, a.arg, false)
+        if dest.desk == id {
+            let _ = s.state.desks[id].tree.swap_slots(slot, dest.slot)
+        } else if s.state.desks[id].tree.count() >= 2 && vertical_direction(a.arg) != s.state.desks[id].tree.vertical() {
+            let _ = s.state.desks[id].tree.dock(slot, a.arg, canvas)
+        } else if dest.desk != 0 {
+            s.relocate(slot, dest.desk, true)?
+            s.choose(slot, true)
+        }
+    } else {
+        let sizes = s.minimums(id)
+        let mode = if a.verb == "balance" { "balance" } else { a.arg.clone() }
+        let gap = s.config.settings.gaps.inner
+        let _ = s.state.desks[id].tree.size(slot, mode, a.value.to_i64(), canvas, gap, sizes)
+    }
+    s.touch()
+}
+
+priv fn resize_float(mut s: Session, i: u64, a: Action) fails { Problem } {
+    if a.arg != "width" && a.arg != "height" { fail problem("float resize requires width or height") }
+    let area = s.area(s.state.clients[i].desk)
+    let f = s.state.clients[i].target
+    if a.arg == "width" { f.width = a.value.to_i64() } else { f.height = a.value.to_i64() }
+    s.state.clients[i].floating = f.fit(area, true)
+    s.touch()
+}
+
+pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
+    let id = s.state.active()
+    let slot = s.state.focused
+    s.raise_slot = 0
+    s.warp = false
+    match a.verb {
+        "switch" => {
+            let to = destination(s, a, id, false)
+            if to != 0 { s.activate(to, 0, !is_step(a.arg), true)? }
+        }
+        "switch-target" => {
+            let picked = target_slot(s, a)?
+            let dest = if s.state.index(picked) is .Some(i) { s.state.clients[i].desk }
+                       else { s.resolve(a.desk, s.state.display) }
+            s.activate(dest, picked, false, true)?
+        }
+        "back-and-forth" => {
+            let prev = s.state.previous
+            if prev != 0 && prev != id && s.state.desks[prev].enabled { s.show(prev, 0, false, true)? }
+        }
+        "move-workspace" => move_workspace(mut s, a.arg)?
+        "move" | "move-tab" => {
+            let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
+            let dest = destination(s, a, s.state.clients[i].desk, true)
+            if dest != 0 {
+                s.relocate(slot, dest, true)?
+                if a.follow { s.show(dest, slot, false, true)? }
+                else if s.state.shown(dest) { s.choose(slot, true) }
+            }
+        }
+        "move-app" => {
+            let dest = s.resolve(a.desk, s.state.display)
+            s.require_desk(dest)?
+            let slots: Vec<u64> = []
+            for c in s.state.clients {
+                if std.text.eq_ignore_ascii_case(c.bundle, a.arg) { slots.push(c.slot) }
+            }
+            for key in slots { s.relocate(key, dest, true)? }
+        }
+        "focus" => {
+            if is_step(a.arg) {
+                let next = next_member(s.state.cycle_order(id), slot, a.arg == "prev", true)
+                if next != 0 { s.choose(next, true); s.touch() }
+            } else {
+                let target = s.direction(id, slot, a.arg, true)
+                if target.desk != 0 {
+                    if target.desk == id { s.choose(target.slot, true); s.touch() }
+                    else { s.show(target.desk, target.slot, false, true)? }
+                }
+            }
+        }
+        "layout" | "fullscreen" => {
+            s.require_desk(id)?
+            if a.verb == "layout" {
+                s.state.desks[id].fullscreen = false
+                s.state.desks[id].tree.flip()
+            } else {
+                if s.state.desks[id].tree.empty() { fail problem("workspace has no tiled windows") }
+                s.state.desks[id].fullscreen = !s.state.desks[id].fullscreen
+                if s.state.desks[id].fullscreen { s.raise_slot = s.state.desks[id].last_tile }
+            }
+            s.touch()
+        }
+        "resize" | "balance" | "move-direction" => {
+            if a.verb == "resize" && s.state.index(slot) is .Some(i) && s.state.clients[i].mode != .Tile {
+                resize_float(mut s, i, a)?
+            } else { split_edit(mut s, slot, id, a)? }
+        }
+        "pin" | "float" => s.float_window(slot, a.verb == "pin")?
+        "scratchpad" => s.scratchpad(a.arg == "mark")?
+        "retile" => s.touch()
+        _ => fail problem("unhandled workspace command")
+    }
+    s.arrange()
+}
+
+pub fn Session.act(mut s: Session, command: str) fails { Problem } {
+    let action = parse_action(command, false)?
+    s.execute(action)?
+}

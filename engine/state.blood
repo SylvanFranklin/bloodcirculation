@@ -1,0 +1,207 @@
+namespace bloodcirculation
+
+@derive(std.Json, Eq)
+pub struct Display {
+    pub id: str
+    pub name: str
+    pub frame: Rect
+    pub is_main: bool
+}
+
+@derive(std.Json, Eq)
+pub struct Screen {
+    pub display: Display
+    pub bounds: Rect
+    pub builtin: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Lane {
+    pub id: str
+    pub active: u64 = 0
+    pub previous: u64 = 0
+}
+
+@derive(std.Json)
+pub struct Desk {
+    pub tree: Layout = Layout {}
+    pub fullscreen: bool = false
+    pub last: u64 = 0
+    pub last_tile: u64 = 0
+    pub enabled: bool = false
+    pub monitor: str = ""
+    pub last_shown: u64 = 0
+}
+
+@derive(Copy, Eq, std.Json, std.Show)
+@std.Json(rename_all: "snake_case")
+pub enum Residence { Tile, Float, Pin, Scratch }
+
+@derive(std.Json)
+pub struct Client {
+    pub slot: u64
+    pub window: Window
+    pub bundle: str
+    pub desk: u64
+    pub mode: Residence = .Tile
+    pub manual: bool = false
+    pub rule: Disposition = Disposition {}
+    pub resizable: bool = true
+    pub frame: Rect
+    pub floating: Rect = empty_rect()
+    pub target: Rect = empty_rect()
+    pub minimum: Rect = empty_rect()
+    pub suspended: bool = false
+    pub scratch_shown: bool = false
+    pub consumed_route: bool = false
+    pub exempt: bool = false
+    pub refused: u64 = 0
+    pub honored: u64 = 0
+    pub opened: u64 = 0
+    pub moved: bool = false
+}
+
+pub fn Client.listed(c: Client) -> bool {
+    !c.suspended && c.mode != .Scratch
+}
+
+@derive(std.Json)
+pub struct State {
+    pub version: u64 = 1
+    pub desks: Vec<Desk> = []
+    pub clients: Vec<Client> = []
+    pub model: Model = Model {}
+    pub lanes: Vec<Lane> = []
+    pub focused: u64 = 0
+    pub display: u64 = 0
+    pub previous: u64 = 0
+    pub mru: Vec<u64> = []
+    pub scratch: Vec<u64> = []
+    pub per_display: bool = false
+    pub revision: u64 = 0
+}
+
+pub fn State.index(s: State, slot: u64) -> Option<u64> {
+    s.clients.find_index { x => x.slot == slot }
+}
+
+pub fn State.physical(s: State, window: Window) -> Option<u64> {
+    s.clients.find_index { x => x.window == window }
+}
+
+pub fn State.active(s: State) -> u64 {
+    if s.display < s.lanes.len() { s.lanes[s.display].active } else { 0 }
+}
+
+pub fn State.shown(s: State, id: u64) -> bool {
+    if id == 0 { return false }
+    for lane in s.lanes { if lane.active == id { return true } }
+    false
+}
+
+pub fn State.occupied(s: State, id: u64) -> bool {
+    for c in s.clients { if c.desk == id && c.listed() && c.mode != .Pin { return true } }
+    false
+}
+
+pub fn State.tiles(s: State, id: u64) -> Vec<u64> {
+    let ids = s.desks[id].tree.slots()
+    ids.retain { slot =>
+        if s.index(slot) is .Some(i) { !s.clients[i].suspended } else { false }
+    }
+    ids
+}
+
+pub fn State.cycle_order(s: State, id: u64) -> Vec<u64> {
+    let out = s.tiles(id)
+    for c in s.clients {
+        if c.desk == id && c.listed() && c.mode != .Tile { out.push(c.slot) }
+    }
+    out
+}
+
+pub fn State.preferred(s: State, id: u64) -> u64 {
+    if id == 0 || id >= s.desks.len() { return 0 }
+    let desk = s.desks[id].last
+    let tile = s.desks[id].last_tile
+    for candidate in [desk, tile] {
+        if s.index(candidate) is .Some(i) && s.clients[i].desk == id && s.clients[i].listed() {
+            return candidate
+        }
+    }
+    let order = s.cycle_order(id)
+    order.get(0) ?? 0
+}
+
+pub fn State.visible(s: State, c: Client) -> bool {
+    if c.suspended { return false }
+    if c.mode == .Pin { return true }
+    s.shown(c.desk) && (c.mode != .Scratch || c.scratch_shown)
+}
+
+pub fn State.focus(mut s: State, slot: u64) {
+    if slot == 0 { s.focused = 0; return }
+    let .Some(i) = s.index(slot) else { return }
+    let id = s.clients[i].desk
+    if !s.visible(s.clients[i]) { return }
+    if s.clients[i].mode != .Pin && s.clients[i].mode != .Scratch {
+        if id != s.active() && s.active() != 0 { s.previous = s.active() }
+        for j in 0..s.lanes.len() { if s.lanes[j].active == id { s.display = j; break } }
+        s.desks[id].last = slot
+        if s.clients[i].mode == .Tile { s.desks[id].last_tile = slot }
+    }
+    s.focused = slot
+    if s.mru.is_empty() || s.mru[0] != slot {
+        s.mru.retain { n => n != slot }
+        s.mru.insert(0, slot) ?? ()
+    }
+}
+
+pub fn State.validate(s: State) fails { Problem } {
+    s.model.validate()?
+    if s.version != 1 || s.desks.len() != LAST_DESK + 1 || s.lanes.is_empty() || s.lanes.len() > 8 ||
+        s.display >= s.lanes.len() || s.previous > LAST_DESK || s.revision > 9007199254740991 ||
+        s.model.next_slot_id == 0 || s.model.next_slot_id > 9007199254740991 {
+        fail problem("invalid workspace state header")
+    }
+    let seen: Set<u64> = Set.new()
+    let visible: Set<u64> = Set.new()
+    for l in s.lanes {
+        if l.active > LAST_DESK || l.previous > LAST_DESK ||
+           (l.active != 0 && !visible.insert(l.active)) { fail problem("invalid display lane") }
+    }
+    let tiles: Map<u64, u64> = Map.new()
+    for id in 0..s.desks.len() {
+        if !s.desks[id].tree.valid() { fail problem("invalid layout links") }
+        for slot in s.desks[id].tree.slots() {
+            if tiles.contains(slot) { fail problem("tile in two workspaces") }
+            tiles.insert(slot, id)
+        }
+    }
+    for c in s.clients {
+        if c.slot == 0 || c.desk == 0 || c.desk > LAST_DESK || !seen.insert(c.slot) ||
+            !s.desks[c.desk].enabled || !c.frame.valid() || s.model.slot_for(c.window) != c.slot {
+            fail problem("invalid client ownership")
+        }
+        if c.mode == .Tile {
+            if tiles.remove(c.slot) != .Some(c.desk) { fail problem("tile missing from its split") }
+        } else if tiles.contains(c.slot) { fail problem("untiled client in split tree") }
+        if (c.mode == .Scratch) != s.scratch.contains(c.slot) { fail problem("inconsistent scratchpad") }
+    }
+    if tiles.len() != 0 || s.model.workspace.slots.len() != s.clients.len() { fail problem("orphan slot") }
+}
+
+pub struct Session {
+    pub state: State = State {}
+    pub config: Config = Config {}
+    pub screens: Vec<Screen> = []
+    pub evidence: Evidence = Evidence {}
+    pub started: u64 = 0
+    pub now: u64 = 0
+    pub launch_id: u64 = 0
+    pub launch_at: u64 = 0
+    pub launch_bundle: str = ""
+    pub warp: bool = false
+    pub raise_slot: u64 = 0
+    pub dirty: bool = false
+}

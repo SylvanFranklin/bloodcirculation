@@ -1,0 +1,65 @@
+namespace bloodcirculation
+
+pub fn example_window(id: u64) -> Window {
+    Window { app: App { pid: id.to_i32(), launched_at: 1 }, window_id: id.to_u32() }
+}
+
+pub fn example_add(mut s: Session, id: u64, desk: u64, mode: Residence) {
+    let w = example_window(id)
+    let frame = s.area(desk).centered(600, 400)
+    s.state.model.workspace.slots.push(Slot { id, binding: bound(w) })
+    s.state.model.next_slot_id = std.num.max(id + 1, s.state.model.next_slot_id)
+    s.state.clients.push(Client { window: w, slot: id, desk, mode, frame, bundle: "example.$id" })
+    if mode == .Tile { s.tile(desk, id) }
+}
+
+test "repeat workspace cycles tiles and preserves floating focus on return" {
+    let s = new_session(Config {}, test_screens(), 1)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    example_add(mut s, 3, 1, .Float)
+    s.arrange()
+    s.state.focus(1)
+    s.activate(1, 0, true, true)?
+    assert s.state.focused == 2
+    s.state.focus(3)
+    s.show(6, 0, true, true)?
+    assert s.state.focused == 0 && s.state.previous == 1
+    s.show(1, 0, true, true)?
+    assert s.state.focused == 3 && s.state.previous == 6
+    s.show(1, 0, true, true)?
+    assert s.state.focused == 1
+    s.state.validate()?
+}
+
+test "pin, float, retile, Scratchpad rotation and lab shutdown preserve ownership" {
+    let s = new_session(parse_config("version=1\n[labs]\nscratchpad=true")?, test_screens(), 10)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    s.state.focus(1)
+    s.arrange()
+    s.float_window(1, false)?
+    s.arrange()
+    assert s.state.clients[0].target.width == 720
+    assert s.state.clients[0].target.height == 702
+    s.float_window(1, true)?
+    s.show(2, 0, false, true)?
+    assert s.state.visible(s.state.clients[0])
+    s.show(1, 1, false, true)?
+    s.float_window(1, false)?
+    assert s.state.clients[0].mode == .Tile
+    s.scratchpad(true)?
+    assert s.state.focused == 2
+    s.scratchpad(true)?
+    s.scratchpad(false)?
+    assert s.state.focused == 1
+    s.scratchpad(false)?
+    s.scratchpad(false)?
+    assert s.state.focused == 2
+    s.show(2, 0, false, true)?
+    assert !s.state.visible(s.state.clients[1])
+    s.state.validate()?
+    s.release_scratchpad()?
+    s.state.validate()?
+    assert s.state.scratch.is_empty() && s.state.desks[1].tree.count() == 2
+}

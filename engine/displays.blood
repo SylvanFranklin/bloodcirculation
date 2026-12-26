@@ -1,0 +1,145 @@
+namespace bloodcirculation
+
+pub fn display_index(screens: [Screen], selector: str) -> Option<u64> {
+    if screens.len == 0 { return .None }
+    if selector == "main" { return .Some(0) }
+    if selector == "secondary" { return if screens.len > 1 { .Some(1) } else { .None } }
+    for i in 0..screens.len {
+        if screens[i].display.id == selector || screens[i].display.name == selector { return .Some(i) }
+    }
+    .None
+}
+
+pub fn screen_at(screens: [Screen], x: i64, y: i64) -> Option<u64> {
+    for i in 0..screens.len {
+        if screens[i].bounds.inside(x, y) { return .Some(i) }
+    }
+    .None
+}
+
+pub fn on_screen(screens: [Screen], frame: Rect) -> bool {
+    for screen in screens { if frame.visible_on(screen.bounds) { return true } }
+    false
+}
+
+pub fn Session.monitor(s: Session, id: u64) -> u64 {
+    if s.state.per_display && canonical(id) <= 10 { return std.num.min(pool(id), s.screens.len() - 1) }
+    let name = s.state.desks[id].monitor.clone()
+    if !name.is_empty() { return display_index(s.screens, name) ?? 0 }
+    display_index(s.screens, s.config.monitor(id)) ?? 0
+}
+
+pub fn Session.area(s: Session, id: u64) -> Rect { s.screens[s.monitor(id)].display.frame }
+pub fn Session.canvas(s: Session, id: u64) -> Rect { s.config.settings.spacing().canvas(s.area(id)) }
+pub fn Session.dwindle(s: Session) -> bool { s.config.settings.layout == "dwindle" }
+
+pub fn Session.resolve(s: Session, id: u64, display: u64) -> u64 {
+    if s.state.per_display && id <= 10 { local_id(id, display) } else { id }
+}
+
+pub fn Session.ordered(s: Session, display: u64, occupied_only: bool) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for n in s.config.ordered() {
+        let id = s.resolve(n, display)
+        if s.state.desks[id].enabled && s.monitor(id) == display &&
+            (!occupied_only || s.state.occupied(id) || s.state.shown(id)) { order.push(id) }
+    }
+    order
+}
+
+pub fn Session.next_display(s: Session, current: u64, target: str) -> u64 fails { Problem } {
+    if !is_step(target) {
+        if display_index(s.screens, target) is .Some(i) { return i }
+        fail problem("display not found: $target")
+    }
+    let indices: Vec<u64> = []
+    for i in 0..s.screens.len() { indices.push(i) }
+    indices.sort_by { a, b =>
+        let r = s.screens[a].display.frame
+        let k = s.screens[b].display.frame
+        if r.x == k.x { std.Ord.cmp(r.y, k.y) } else { std.Ord.cmp(r.x, k.x) }
+    }
+    next_member(indices, current, target == "prev", true)
+}
+
+pub fn Session.replacement(s: Session, display: u64, exclude: u64, prior: u64) -> u64 {
+    if prior > 0 && prior != exclude && s.state.desks[prior].enabled && s.monitor(prior) == display { return prior }
+    let best: u64 = 0
+    if s.state.per_display {
+        let local = local_id(1, display)
+        if local != exclude { best = local }
+    }
+    for id in 1..=LAST_DESK {
+        if id != exclude && s.state.desks[id].enabled && s.monitor(id) == display {
+            if best == 0 || s.state.desks[id].last_shown > s.state.desks[best].last_shown { best = id }
+        }
+    }
+    best
+}
+
+pub fn Session.set_screens(mut s: Session, screens: [Screen]) fails { Problem } {
+    if screens.len == 0 || screens.len > 8 { fail problem("expected 1 to 8 displays") }
+    let next: Vec<Screen> = []
+    let ids: Set<str> = Set.new()
+    for screen in screens {
+        if !ids.insert(screen.display.id.clone()) || !screen.display.frame.valid() || !screen.bounds.valid() {
+            fail problem("invalid display geometry")
+        }
+        if screen.display.is_main { next.insert(0, screen.clone()) ?? () } else { next.push(screen.clone()) }
+    }
+    let old = s.state.lanes.clone()
+    let focus_display = if s.state.display < old.len() { old[s.state.display].id.clone() } else { "" }
+    let old_pools = s.state.per_display
+    s.screens = move next
+    s.state.per_display = s.config.settings.per_display_workspaces
+    if s.state.desks.is_empty() { s.state.desks = Vec.filled(LAST_DESK + 1, Desk {}) }
+    for id in 1..=LAST_DESK {
+        let active = if id > LAST_LETTER { s.state.per_display && pool(id) < screens.len }
+                     else { s.config.enabled(id) || s.state.desks[id].enabled }
+        s.state.desks[id].enabled = active
+    }
+    s.state.lanes.clear()
+    s.state.display = 0
+    for d in 0..s.screens.len() {
+        let name = s.screens[d].display.id.clone()
+        if name == focus_display { s.state.display = d }
+        let lane = Lane { id: name.clone() }
+        for x in old {
+            if x.id == name { lane = x.clone(); break }
+        }
+        if lane.active == 0 || !s.state.desks[lane.active].enabled || s.monitor(lane.active) != d {
+            lane.active = s.replacement(d, 0, lane.previous)
+            lane.previous = 0
+        }
+        if lane.active > 0 { s.state.desks[lane.active].last_shown = s.state.revision + 1 }
+        s.state.lanes.push(lane)
+    }
+    // When a display pool vanishes, merge it into the corresponding main
+    // number. Never discard a hidden or floating member of a removed pool.
+    if old_pools {
+        for id in 37..=LAST_DESK {
+            if s.state.desks[id].enabled { continue }
+            let target = canonical(id)
+            let canvas = s.canvas(target)
+            let dwindle = s.dwindle()
+            let slots = s.state.desks[id].tree.slots()
+            for slot in slots {
+                let near = s.state.desks[target].last_tile
+                s.state.desks[target].tree.insert(slot, near, dwindle, canvas)
+            }
+            for c in mut s.state.clients { if c.desk == id { c.desk = target } }
+            s.state.desks[id] = Desk {}
+        }
+    }
+    if s.state.index(s.state.focused) is .Some(idx) && !s.state.visible(s.state.clients[idx]) {
+        let preferred = s.state.preferred(s.state.active())
+        s.state.focus(preferred)
+    }
+    s.dirty = true
+}
+
+pub fn new_session(move config: Config, screens: [Screen], now: u64) -> Session fails { Problem } {
+    let s = Session { config, started: now, now }
+    s.set_screens(screens)?
+    s
+}

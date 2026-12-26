@@ -1,0 +1,28 @@
+namespace bloodcirculation
+
+pub fn test_screens() -> Vec<Screen> {
+    [Screen { display: Display { id: "laptop", name: "Laptop", frame: rect(0, 24, 1440, 900), is_main: true },
+              bounds: rect(0, 0, 1440, 924), builtin: true },
+     Screen { display: Display { id: "panel", name: "Desk Display", frame: rect(-1920, 42, 1920, 1280), is_main: false },
+              bounds: rect(-1920, 16, 1920, 1306) }]
+}
+
+test "shared display assignments, disconnected fallback and separate pools" {
+    let cfg = parse_config("version=1\n[[workspaces]]\nworkspace=6\nmonitor='main'\n[[workspaces]]\nworkspace='R'\nmonitor='panel'")?
+    let s = new_session(move cfg, test_screens(), 0)?
+    assert s.state.active() == 1 && s.state.lanes[1].active == 7
+    assert s.monitor(28) == 1 && s.monitor(6) == 0
+    assert s.ordered(1, false) == [7, 8, 9, 10, 28]
+    let screens = test_screens()
+    s.set_screens(screens[0..1])?
+    assert s.monitor(28) == 0 && s.ordered(0, false).len() == 11
+    s.config.settings.per_display_workspaces = true
+    s.set_screens(screens)?
+    assert s.state.lanes[1].active == 37
+    assert s.ordered(1, false).len() == 11
+    assert s.next_display(0, "prev")? == 1 && s.next_display(1, "next")? == 0
+    s.state.validate()?
+    let archive = std.json.encode(s.state)
+    let restored: State = std.json.decode(archive)?
+    restored.validate()?
+}

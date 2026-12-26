@@ -1,0 +1,191 @@
+namespace bloodcirculation
+
+pub fn Session.minimums(s: Session, id: u64) -> Map<u64, Rect> {
+    let known: Map<u64, Rect> = Map.new()
+    let gap = s.config.settings.gaps.inner
+    for c in s.state.clients {
+        if c.desk == id && !c.suspended && c.mode == .Tile && (c.minimum.width > 0 || c.minimum.height > 0) {
+            known.insert(c.slot, rect(0, 0, c.minimum.width + gap, c.minimum.height + gap))
+        }
+    }
+    known
+}
+
+// A hidden, minimized or natively fullscreen tile temporarily gives its space
+// to siblings. Its exact position and split weights stay in the durable tree.
+pub fn Session.projection(s: Session, id: u64) -> Vec<SlotFrame> {
+    let area = s.area(id)
+    let spacing = s.config.settings.spacing()
+    let full = s.state.desks[id].fullscreen
+    let known = s.minimums(id)
+    let hidden: Vec<u64> = []
+    for c in s.state.clients {
+        if c.desk == id && c.mode == .Tile && c.suspended { hidden.push(c.slot) }
+    }
+    if hidden.is_empty() && (known.len() == 0 || full) {
+        return s.state.desks[id].tree.frames(area, spacing, full)
+    }
+    let canvas = spacing.canvas(area)
+    let shown = s.state.desks[id].tree.clone()
+    for slot in hidden { let _ = shown.remove(slot, s.dwindle(), canvas) }
+    if known.len() != 0 && !full { shown = shown.fitted(canvas, known) }
+    shown.frames(area, spacing, full)
+}
+
+pub fn Session.arrange(mut s: Session) {
+    for d in 0..s.state.lanes.len() {
+        let id = s.state.lanes[d].active
+        if id == 0 { continue }
+        let frames = s.projection(id)
+        for p in frames {
+            if s.state.index(p.key) is .Some(k) { s.state.clients[k].target = p.value }
+        }
+    }
+    for i in 0..s.state.clients.len() {
+        if s.state.clients[i].mode == .Tile || !s.state.visible(s.state.clients[i]) { continue }
+        let area = s.area(s.state.clients[i].desk)
+        let f = s.state.clients[i].floating
+        let window = if f.valid() { f } else { s.state.clients[i].frame }
+        let goal = if area.contains_center(window) { window } else { window.fit(area, s.state.clients[i].resizable) }
+        s.state.clients[i].target = goal
+    }
+}
+
+pub fn Session.record_targets(mut s: Session) {
+    s.evidence.previous_placements.clear()
+    s.evidence.previous_frames.clear()
+    for c in s.state.clients {
+        if c.target.valid() { s.evidence.previous_placements.push(SlotFrame { key: c.slot, value: c.target }) }
+        if !c.suspended { s.evidence.previous_frames.push(SlotFrame { key: c.slot, value: c.frame }) }
+    }
+}
+
+pub fn Session.touch(mut s: Session) {
+    s.dirty = true
+    s.state.revision += 1
+}
+
+pub fn Session.require_desk(s: Session, id: u64) fails { Problem } {
+    if id == 0 || id > LAST_DESK || !s.state.desks[id].enabled { fail problem("workspace is not enabled") }
+}
+
+pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
+    let canvas = s.canvas(id)
+    let near = s.state.desks[id].last_tile
+    let dwindle = s.dwindle()
+    if s.state.desks[id].fullscreen && s.state.tiles(id).is_empty() { s.state.desks[id].fullscreen = false }
+    s.state.desks[id].tree.insert(slot, near, dwindle, canvas)
+    if near == 0 { s.state.desks[id].last_tile = slot }
+}
+
+pub fn Session.untile(mut s: Session, id: u64, slot: u64) {
+    let canvas = s.canvas(id)
+    let dwindle = s.dwindle()
+    let _ = s.state.desks[id].tree.remove(slot, dwindle, canvas)
+    if s.state.desks[id].tree.empty() { s.state.desks[id].fullscreen = false }
+    if s.state.desks[id].last_tile == slot {
+        let alternate = s.state.tiles(id).get(0) ?? 0
+        s.state.desks[id].last_tile = alternate
+    }
+}
+
+pub fn Session.remove_client(mut s: Session, slot: u64) {
+    let .Some(i) = s.state.index(slot) else { return }
+    let id = s.state.clients[i].desk
+    if s.state.clients[i].mode == .Tile { s.untile(id, slot) }
+    let _ = s.state.clients.try_remove(i)
+    if s.state.desks[id].last == slot { s.state.desks[id].last = 0 }
+    s.state.scratch.retain { n => n != slot }
+    s.state.mru.retain { n => n != slot }
+    if s.state.focused == slot { s.state.focused = 0 }
+    s.touch()
+}
+
+pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
+    s.state.focus(slot)
+    s.raise_slot = s.state.focused
+    s.warp = explicit
+}
+
+pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {
+    s.require_desk(id)?
+    let d = s.monitor(id)
+    let current = s.state.active()
+    let old = s.state.lanes[d].active
+    let chosen = target
+    if target != 0 {
+        let .Some(i) = s.state.index(target) else { fail problem("unknown window or slot") }
+        if s.state.clients[i].desk != id || !s.state.clients[i].listed() { fail problem("target is not on that workspace") }
+    }
+    if old != id {
+        for c in mut s.state.clients {
+            if c.desk == old && c.mode == .Scratch { c.scratch_shown = false }
+        }
+        s.state.lanes[d].previous = old
+        s.state.lanes[d].active = id
+    } else if current == id && cycle && chosen == 0 {
+        let tiles = s.state.tiles(id)
+        if !tiles.is_empty() { chosen = next_member(tiles, s.state.focused, false, true) }
+    }
+    if current != 0 && current != id { s.state.previous = current }
+    s.state.display = d
+    s.state.desks[id].last_shown = s.state.revision + 1
+    if chosen == 0 { chosen = s.state.preferred(id) }
+    if current == id && !cycle && target == 0 {
+        if s.state.index(s.state.focused) is .Some(i) && s.state.visible(s.state.clients[i]) &&
+            s.state.clients[i].desk == id { chosen = s.state.focused }
+    }
+    s.choose(chosen, explicit)
+    s.touch()
+}
+
+pub fn Session.activate(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {
+    let bundle = s.config.launch(id)
+    let choice = target
+    if !bundle.is_empty() && target == 0 && (s.state.active() != id || !cycle) {
+        let live = false
+        for c in s.state.clients {
+            if std.text.eq_ignore_ascii_case(c.bundle, bundle) {
+                live = true
+                if c.desk == id && c.listed() { choice = c.slot; break }
+            }
+        }
+        if !live && (s.launch_bundle != bundle || s.now >= s.launch_at + 1500) {
+            s.launch_at = s.now
+            s.launch_bundle = bundle.clone()
+            s.launch_id = id
+        }
+    }
+    s.show(id, choice, cycle, explicit)?
+}
+
+pub fn Session.relocate(mut s: Session, slot: u64, dest: u64, manual: bool) fails { Problem } {
+    s.require_desk(dest)?
+    let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
+    let source = s.state.clients[i].desk
+    let mode = s.state.clients[i].mode
+    if source == dest && mode != .Scratch { return }
+    if mode == .Tile { s.untile(source, slot) }
+    if mode == .Scratch {
+        s.state.scratch.retain { x => x != slot }
+        s.state.clients[i].mode = if s.state.clients[i].rule.floating { .Float } else { .Tile }
+        s.state.clients[i].scratch_shown = false
+    }
+    if s.state.desks[source].last == slot { s.state.desks[source].last = 0 }
+    if manual && s.now <= s.state.clients[i].opened + 120000 { s.state.clients[i].moved = true }
+    s.state.clients[i].desk = dest
+    if s.state.clients[i].mode == .Tile { s.tile(dest, slot) }
+    else if s.monitor(source) != s.monitor(dest) {
+        let area = s.area(dest)
+        let old = s.state.clients[i].floating
+        let size = if old.valid() { old } else { s.state.clients[i].frame }
+        s.state.clients[i].floating = area.centered(size.width, size.height)
+    }
+    s.state.desks[dest].last = slot
+    if s.state.clients[i].mode == .Tile { s.state.desks[dest].last_tile = slot }
+    if s.state.focused == slot && !s.state.shown(dest) {
+        let fallback = s.state.preferred(source)
+        s.choose(fallback, false)
+    }
+    s.touch()
+}

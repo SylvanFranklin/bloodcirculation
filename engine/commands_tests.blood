@@ -1,0 +1,76 @@
+namespace bloodcirculation
+
+test "cross-display moves, focus and exact window targeting" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    example_add(mut s, 3, 6, .Tile)
+    s.arrange()
+    s.state.focus(1)
+    s.act("focus right")?
+    assert s.state.focused == 2
+    s.act("move-direction left")?
+    assert s.state.desks[1].tree.slots() == [2, 1]
+    s.act("focus left")?
+    assert s.state.active() == 6 && s.state.focused == 3
+    s.act("back-and-forth")?
+    assert s.state.focused == 2
+    s.act("move 3")?
+    assert s.state.focused == 1
+    s.act("switch next")?
+    assert s.state.active() == 3
+    s.act("move prev --follow")?
+    assert s.state.active() == 2 && s.state.focused == 2
+    s.act("move-workspace next")?
+    assert s.monitor(2) == 1 && s.state.lanes[0].active == 3
+    assert s.state.lanes[1].previous == 6 && s.state.focused == 2
+    assert s.state.clients[1].target == test_screens()[1].display.frame
+    s.act("move-app EXAMPLE.2 1")?
+    s.act("switch-target 1 --window 2")?
+    assert s.state.focused == 2
+    s.act("switch-target 1 --slot 1")?
+    assert s.state.focused == 1
+    assert (try s.act("switch-target 1 --slot 3")).is_err()
+    s.state.validate()?
+}
+
+test "fullscreen stacking, sizing, direction, cycle and perpendicular nesting" {
+    let s = new_session(Config {}, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 1, .Tile)
+    s.state.focus(1)
+    s.act("fullscreen")?
+    assert s.state.clients[0].target == s.state.clients[1].target
+    s.act("focus down")?
+    assert s.state.focused == 2
+    assert (try s.act("resize grow")).is_err()
+    s.act("layout")?
+    assert !s.state.desks[1].fullscreen && s.state.desks[1].tree.vertical()
+    s.act("move-direction right")?
+    assert !s.state.desks[1].tree.vertical()
+    s.act("resize width 930")?
+    assert s.state.clients[1].target.width == 930
+    s.act("balance")?
+    assert s.state.clients[1].target.width == 720
+    s.act("focus next")?
+    assert s.state.focused == 1
+    s.state.validate()?
+}
+
+test "per-display numbered workspaces merge and rehome on disconnect" {
+    let s = new_session(parse_config("version=1\n[settings]\nper_display_workspaces=true")?, test_screens(), 0)?
+    example_add(mut s, 1, 1, .Tile)
+    example_add(mut s, 2, 37, .Tile)
+    s.state.focus(1)
+    s.act("move-workspace next")?
+    assert s.state.active() == 37
+    assert s.state.desks[37].tree.count() == 2 && s.state.focused == 1
+    s.act("switch 4")?
+    assert s.state.active() == 40
+    s.act("switch-target 1 --window 2")?
+    assert s.state.focused == 2 && s.state.active() == 37
+    let screens = test_screens()
+    s.set_screens(screens[0..1])?
+    assert s.state.desks[1].tree.count() == 2 && s.state.desks[37].tree.empty()
+    s.state.validate()?
+}
