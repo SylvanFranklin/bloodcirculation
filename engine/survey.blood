@@ -194,7 +194,7 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
 // Keep a bound tile or float in place during that interval. A focused new
 // tab can immediately replace its ordered-out predecessor. Otherwise allow
 // up to 300 ms for a tab and two seconds for a visible AX omission.
-priv fn hold_omissions(mut s: Session, scan: Survey) -> Set<App> {
+priv fn hold_omissions(mut s: Session, scan: Survey, parked: [Parked], mut retained: Vec<Observed>) -> Set<App> {
     let held: Set<App> = Set.new()
     let pending: Map<Window, u64> = Map.new()
     if !scan.present.is_empty() && !s.state.clients.is_empty() {
@@ -220,6 +220,14 @@ priv fn hold_omissions(mut s: Session, scan: Survey) -> Set<App> {
                 continue
             }
             if scan.apps[i].status != "complete" { continue }
+            // A parking record and a live WindowServer ID corroborate this
+            // binding even when its Space remains inaccessible indefinitely.
+            // Keep it in the model only. No AX reading or permission to move
+            // the window is inferred, and its siblings can still be observed.
+            if parked.find_index({ entry => entry.key == w }).is_some() {
+                retained.push(Observed { id: w, frame: c.frame, resizable: c.resizable })
+                continue
+            }
             let visible = scan.order.contains(w.window_id)
             if !visible && fresh.contains(w.app) { continue }
             let since = s.transient.omissions.get(w) ?? s.now
@@ -234,13 +242,14 @@ priv fn hold_omissions(mut s: Session, scan: Survey) -> Set<App> {
     held
 }
 
-pub fn Session.observe(mut s: Session, scan: Survey) -> Observation {
+pub fn Session.observe(mut s: Session, scan: Survey, parked: [Parked]) -> Observation {
     s.transient.cycle += 1
     if s.transient.pending_tab is .Some(tab) && s.now > tab.until { s.transient.pending_tab = .None }
     s.transient.detached = .None
     let obs = Observation { cycle: s.transient.cycle, mouse_down: scan.mouse_down, applications: [] }
     let included: Set<App> = Set.new()
-    let held = hold_omissions(mut s, scan)
+    let retained: Vec<Observed> = []
+    let held = hold_omissions(mut s, scan, parked, mut retained)
     for sample in scan.apps {
         if !included.insert(sample.id) { continue }
         if sample.status == "terminated" {
@@ -249,6 +258,7 @@ pub fn Session.observe(mut s: Session, scan: Survey) -> Observation {
             obs.applications.push(.Unavailable { app: sample.id, error: "Accessibility observation unavailable" })
         } else {
             let windows = live_windows(mut s, sample)
+            for w in retained { if w.id.app == sample.id { windows.push(w) } }
             let app = Application { id: sample.id, bundle_id: sample.bundle.clone() }
             let focused: Option<Window> = if sample.focused != 0 {
                 .Some(Window { app: sample.id, window_id: sample.focused })

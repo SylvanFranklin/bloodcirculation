@@ -254,7 +254,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     s.show(id, slot, .Pointer)?
 }
 
-pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Problem } {
+pub fn Session.ingest_reserved(mut s: Session, scan: Survey, parked: [Parked]) -> Vec<Decision> fails { Problem } {
     let topology = scan.screens != s.screens
     if topology { s.set_screens(scan.screens)?; s.transient.pointer_display = .None }
     if scan.pointer_display is .Some(d) && d < s.screens.len() { s.transient.pointer_display = .Some(d) }
@@ -274,7 +274,7 @@ pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Pro
         }
         for key in expired { let _ = s.transient.handoff.remove(key) }
     }
-    let obs = s.observe(scan)
+    let obs = s.observe(scan, parked)
     if s.scope != .Both { s.check_routes(scan, obs)? }
     let except: Vec<Window> = []
     if s.transient.detached is .Some(w) { except.push(w) }

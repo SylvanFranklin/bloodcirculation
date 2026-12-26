@@ -1,5 +1,9 @@
 namespace bloodcirculation
 
+pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Problem } {
+    s.ingest_reserved(scan, [])?
+}
+
 pub fn mock_window(pid: i32, wid: u32) -> Window {
     Window { app: App { pid, launched_at: 1780000000000 }, window_id: wid }
 }

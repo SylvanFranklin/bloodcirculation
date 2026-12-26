@@ -247,3 +247,131 @@ test "a hidden float changes its recovery display without an intermediate reveal
         assert st.backend.scan.apps[0].windows[0].frame == target
     }
 }
+
+test "an outgoing tile that refuses to park rolls back the entire switch" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-outgoing")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let before = st.backend.scan.clone()
+        let stuck = mock_window(12, 102)
+        st.backend.scan.apps[1].status = "unavailable"
+        assert (try st.command("switch 2")).is_err()
+        assert st.session.state.active() == 1 && st.ledger.entries.is_empty()
+        st.backend.scan.apps[1].status = "complete"
+        st.backend.blocked.push(stuck)
+        assert (try st.command("switch 2")).is_err()
+        assert st.session.state.active() == 1 && st.session.state.focused == 1
+        for app in before.apps {
+            for w in app.windows { assert st.backend.scan.reading(w.id) is .Some(r) && r.frame == w.frame }
+        }
+        // A blocked write has no independent confirmation. Its reservation
+        // is retained until a later pass can prove its owner is on screen.
+        assert load_ledger(dir)?.entries.len() == 1 && st.ledger.original(stuck).is_some()
+        st.backend.blocked.clear()
+        st.present(false)?
+        assert load_ledger(dir)?.entries.is_empty()
+        st.command("switch 2")?
+        assert st.session.state.active() == 2 && st.ledger.entries.len() == 2
+    }
+}
+
+test "a WindowServer-only float can be left parked while a tile must arrive" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-unreachable")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let stuck = mock_window(11, 101)
+        st.backend.scan.present = [101, 102]
+        st.command("switch 2")?
+        st.backend.scan.apps[0].status = "unavailable"
+        assert (try st.command("switch 1")).is_err()
+        assert st.session.state.active() == 2 && st.ledger.entries.len() == 2
+        st.backend.scan.apps[0].status = "complete"
+        st.command("switch 1")?
+        st.command("switch-target 1 --window 101")?
+        st.command("float")?
+        st.command("switch 2")?
+        let original = st.ledger.original(stuck)
+        assert original.is_some()
+        st.backend.scan.apps[0].status = "unavailable"
+        st.command("switch 1")?
+        assert st.session.state.active() == 1 && st.session.state.focused == 2
+        assert load_ledger(dir)?.original(stuck) == original
+        st.command("switch 2")?
+        assert st.ledger.original(stuck) == original && st.session.state.clients[0].desk == 1
+        st.backend.scan.apps[0].status = "complete"
+        st.backend.blocked.push(stuck)
+        st.command("switch 1")?
+        let writes = st.backend.writes
+        st.backend.blocked.clear()
+        st.session.now += 950
+        st.present(false)?
+        assert st.backend.writes == writes && st.ledger.original(stuck) == original
+        st.session.now += 50
+        st.present(false)?
+        assert st.backend.writes == writes + 1 && load_ledger(dir)?.entries.is_empty()
+        assert original == .Some(st.backend.scan.apps[0].windows[0].frame)
+    }
+}
+
+test "an inactive Space keeps a parked tile bound without freezing its app's other windows" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-other-space")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        st.command("switch 2")?
+        st.backend.scan.focused = .None
+        st.backend.scan.frontmost = .None
+        st.backend.scan.apps[0].focused = 0
+        st.backend.scan.present = [101, 102]
+        st.backend.scan.apps[0].windows[0].inactive = true
+        let _ = st.observe()?
+        assert st.session.state.clients[0].suspended
+        assert (try st.command("switch 1")).is_err()
+        assert st.session.state.active() == 2 && st.ledger.entries.len() == 2
+        let parked = st.backend.scan.apps[0].windows[0].clone()
+        st.backend.scan.apps[0].windows.clear()
+        let _ = st.observe()?
+        st.session.now += 6000
+        st.backend.scan.apps[0].windows.push(mock_read(11, 104))
+        st.backend.scan.present.push(104)
+        let _ = st.observe()?
+        assert st.session.state.physical(parked.id).is_some()
+        assert st.session.state.physical(mock_window(11, 104)).is_some()
+        assert (try st.command("switch 1")).is_err()
+        st.backend.scan.apps[0].windows.push(parked)
+        st.backend.scan.apps[0].windows[1].inactive = false
+        let _ = st.observe()?
+        st.command("switch 1")?
+        assert st.session.state.active() == 1 && st.session.state.tiles(1) == [1, 2]
+        assert st.ledger.original(mock_window(11, 101)).is_none()
+        assert st.recover(true)? == 0 && st.ledger.entries.is_empty()
+    }
+}
+
+test "pause restores parked sizes and fits a lost display's large window on the remaining screen" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-restore-size")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let original = st.backend.scan.apps[0].windows[0].frame
+        st.command("switch 2")?
+        st.backend.scan.apps[0].windows[0].frame.width = 475
+        st.backend.scan.apps[0].windows[0].frame.height = 380
+        st.ledger.entries[1].value = rect(-1920, 42, 1920, 1280)
+        let _ = st.backend.scan.screens.try_remove(1)
+        assert st.recover(true)? == 0
+        assert st.backend.scan.apps[0].windows[0].frame == original
+        assert st.backend.scan.apps[1].windows[0].frame == st.backend.scan.screens[0].display.frame
+        assert load_ledger(dir)?.entries.is_empty()
+    }
+}

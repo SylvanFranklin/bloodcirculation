@@ -13,6 +13,9 @@ pub struct Station {
     pub dir: str
     pub accepted: Map<Window, Applied> = Map.new()
     pub parks: Map<Window, u64> = Map.new()
+    // Only awaiting floats on a visible desk. The ledger remains the
+    // durable source of recovery frames across sleep, exit and relaunch.
+    pub retry_floats: Map<Window, u64> = Map.new()
     pub defer_heal: u64 = 0
     pub produced: u64 = 0
     pub failures: u64 = 0
@@ -27,7 +30,7 @@ pub fn Station.observe(mut st: Station) -> Vec<Decision> needs { Files } fails {
         st.accepted = Map.new()
     }
     if !st.backend.scan.mouse_down && !st.ledger.entries.is_empty() { st.reappeared()? }
-    let events = st.session.ingest(st.backend.scan)?
+    let events = st.session.ingest_reserved(st.backend.scan, st.ledger.entries)?
     for e in events {
         match e {
             .WindowRemoved { window, .. } => {
@@ -103,23 +106,43 @@ pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Fil
     commit_action(mut st, move old, .None)?
 }
 
+// Inactive Spaces suspend tiles and remove them from the projected
+// layout. They must still arrive before we can hide the outgoing desk.
+priv fn check_incoming(st: Station, old: State) fails { Problem } {
+    if st.ledger.entries.is_empty() { return }
+    for p in st.ledger.entries {
+        let .Some(i) = st.session.state.physical(p.key) else { continue }
+        let c = st.session.state.clients[i]
+        if c.mode != .Tile || !c.suspended || !st.session.state.shown(c.desk) || old.shown(c.desk) { continue }
+        if st.backend.scan.reading(p.key) is .Some(w) && (w.hidden || w.minimized || w.fullscreen) { continue }
+        if !st.backend.scan.gone(p.key) { fail problem("a parked tile is still on another Space") }
+    }
+}
+
+// Missing AX reads can prevent *any* attempt to park a departing window.
+// Check the confirmed positions, including when the client stayed on its
+// original desk but that whole desk was switched out.
+priv fn check_departures(st: Station, old: State, preparing: bool) fails { Problem } {
+    for c in st.session.state.clients {
+        if c.suspended || c.exempt || st.session.state.visible(c) || !on_screen(st.session.screens, c.frame) { continue }
+        if preparing && st.backend.scan.safe_to_act(c.window) { continue }
+        let .Some(i) = old.physical(c.window) else { continue }
+        if !old.visible(old.clients[i]) && old.clients[i].desk == c.desk { continue }
+        if st.backend.scan.gone(c.window) { continue }
+        if st.backend.scan.reading(c.window) is .Some(w) && (w.suspended() || !on_screen(st.session.screens, w.frame)) { continue }
+        fail problem("outgoing window could not be parked")
+    }
+}
+
 priv fn commit_action(mut st: Station, move old: Checkpoint, write: Option<ConfigWrite>) needs { Bridge, Files } fails { Problem } {
     st.stable = .None
     let outcome = try {
         st.session.state.validate()?
+        check_incoming(st, old.state)?
+        check_departures(st, old.state, true)?
         let failures = st.failures
         st.present(true)?
-        // A switch can retry a reluctant window later. An explicit move
-        // must not report success when that very window refused to leave.
-        if st.failures != failures {
-            for c in st.session.state.clients {
-                if c.suspended || c.exempt || st.session.state.visible(c) ||
-                    !on_screen(st.session.screens, c.frame) { continue }
-                if old.state.physical(c.window) is .Some(i) && old.state.clients[i].desk != c.desk {
-                    fail problem("window could not be parked in the destination workspace")
-                }
-            }
-        }
+        if st.failures != failures { check_departures(st, old.state, false)? }
         st.session.persist(st.dir)?
         if write is .Some(w) { w.commit()? }
     }

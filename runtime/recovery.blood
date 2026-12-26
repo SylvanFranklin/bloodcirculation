@@ -1,9 +1,9 @@
 namespace bloodcirculation
 
-priv fn recover_frame(screens: [Screen], f: Rect) -> Rect {
+priv fn recover_frame(screens: [Screen], f: Rect, resize: bool) -> Rect {
     if screen_at(screens, f.cx(), f.cy()).is_some() { return f }
     let main = screens[0].display.frame
-    main.centered(f.width, f.height)
+    main.centered(f.width, f.height).fit(main, resize)
 }
 
 // Pause and exit recover every reachable record. Ordinary passes only
@@ -21,8 +21,9 @@ pub fn Station.recover(mut st: Station, all: bool) -> u64 needs { Bridge, Files 
         if st.backend.scan.apps[i].status != "complete" { continue }
         let .Some(w) = st.backend.scan.apps[i].windows.get_view(j) else { continue }
         if w.inactive || w.fullscreen { continue }
-        let frame = recover_frame(st.backend.scan.screens, p.value)
-        moves.push(Motion { id: p.key, frame, operation: .Restore, resize: false })
+        let frame = recover_frame(st.backend.scan.screens, p.value, w.resizable)
+        let resize = w.resizable && (w.frame.width != frame.width || w.frame.height != frame.height)
+        moves.push(Motion { id: p.key, frame, operation: .Restore, resize })
     }
     let results = st.backend.apply(moves)?
     for i in 0..results.len() {
@@ -32,7 +33,10 @@ pub fn Station.recover(mut st: Station, all: bool) -> u64 needs { Bridge, Files 
         }
     }
     st.ledger.confirm(confirmed)?
-    for key in confirmed { let _ = st.parks.remove(key) }
+    for key in confirmed {
+        let _ = st.parks.remove(key)
+        let _ = st.retry_floats.remove(key)
+    }
     attempted - confirmed.len()
 }
 

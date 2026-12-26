@@ -158,6 +158,9 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     if a.st.session.transient.handoff.len() > 0 { a.next_survey = now + 150 }
     if a.st.session.transient.omissions.len() > 0 { a.next_survey = now + 75 }
     if a.st.session.transient.pending_tab.is_some() { a.next_survey = now + 32 }
+    for w in a.st.retry_floats.keys_view() {
+        if a.st.retry_floats.lookup(w) is .Some(due) { a.next_survey = std.num.min(a.next_survey, due) }
+    }
     if a.remember_at > 0 && now >= a.remember_at {
         a.st.session.remember(a.st.dir, a.st.backend.scan, Files.millis(1))?
         a.remember_at = 0

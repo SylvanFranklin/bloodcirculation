@@ -28,7 +28,7 @@ priv fn unchanged(st: Station) -> bool {
 }
 
 priv fn idle_allowed(st: Station) -> bool {
-    if !quiet(st) { return false }
+    if !quiet(st) || st.retry_floats.len() != 0 { return false }
     // A second identical observation can complete a native tab switch,
     // release an orphan or age out an app's resistance to parking.
     for slot in st.session.state.model.workspace.slots {

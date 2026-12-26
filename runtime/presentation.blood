@@ -1,6 +1,6 @@
 namespace bloodcirculation
 
-priv fn safe_to_act(scan: Survey, w: Window) -> bool {
+pub fn Survey.safe_to_act(scan: Survey, w: Window) -> bool {
     let .Some((i, j)) = scan.locate(w) else { return false }
     scan.apps[i].status == "complete" && !scan.apps[i].windows[j].suspended()
 }
@@ -22,13 +22,49 @@ priv fn modal_requests(st: Station, mut out: Vec<Motion>) {
     }
 }
 
+// Accessibility can lose a floating panel on another macOS Space while
+// WindowServer still lists it. Leave it parked and keep its recovery frame.
+// A tiled window is essential to the incoming layout and must be reachable.
+priv fn pending_float(st: Station, w: Window) -> bool {
+    st.session.state.physical(w) is .Some(i) && st.session.state.clients[i].mode == .Float &&
+        st.backend.scan.present.contains(w.window_id)
+}
+
+priv fn schedule_floats(mut st: Station) {
+    if st.ledger.entries.is_empty() && st.retry_floats.len() == 0 { return }
+    let now = st.session.now
+    let next: Map<Window, u64> = Map.new()
+    for p in st.ledger.entries {
+        let .Some(i) = st.session.state.physical(p.key) else { continue }
+        let c = st.session.state.clients[i]
+        if c.mode != .Float || !st.session.state.visible(c) { continue }
+        let until = st.retry_floats.get(p.key) ?? 0
+        next.insert(p.key, if until > now { until } else { now + 1000 })
+    }
+    st.retry_floats = move next
+    if st.retry_floats.len() == 0 { return }
+    let .Some(i) = st.session.state.index(st.session.raise_slot) else { return }
+    if !st.retry_floats.contains(st.session.state.clients[i].window) { return }
+    let desk = st.session.state.clients[i].desk
+    let fallback: u64 = 0
+    for slot in st.session.state.cycle_order(desk) {
+        if st.session.state.window(slot) is .Some(w) && st.ledger.original(w).is_none() {
+            fallback = slot
+            break
+        }
+    }
+    let warp = st.session.warp
+    st.session.choose(fallback, warp)
+}
+
 priv fn visible_requests(st: Station, strict: bool) -> Vec<Motion> fails { Problem } {
     let out: Vec<Motion> = []
     for c in st.session.state.clients {
         if !st.session.state.visible(c) || !c.target.valid() { continue }
         let parked = st.ledger.original(c.window).is_some()
-        if !safe_to_act(st.backend.scan, c.window) {
-            if strict && parked { fail problem("cannot confirm the incoming workspace yet") }
+        if parked && c.mode == .Float && (st.retry_floats.get(c.window) ?? 0) > st.session.now { continue }
+        if !st.backend.scan.safe_to_act(c.window) {
+            if strict && parked && !pending_float(st, c.window) { fail problem("cannot confirm the incoming workspace yet") }
             continue
         }
         let .Some((i, j)) = st.backend.scan.locate(c.window) else { continue }
@@ -77,7 +113,7 @@ priv fn reveal(mut st: Station, strict: bool) -> bool needs { Bridge, Files } fa
         let r = results[i]
         if moves[i].operation == .Reveal {
             if r.arrived(moves[i], st.session.screens) { confirmed.push(r.id) }
-            else { rejected = true }
+            else if !pending_float(st, r.id) || (r.verified && on_screen(st.session.screens, r.frame)) { rejected = true }
         }
         if r.verified && on_screen(st.session.screens, r.frame) {
             if learn(mut st, moves[i], r) { learned = true }
@@ -85,6 +121,7 @@ priv fn reveal(mut st: Station, strict: bool) -> bool needs { Bridge, Files } fa
     }
     if strict && rejected { fail problem("workspace switch rolled back because a window did not arrive") }
     st.ledger.confirm(confirmed)?
+    schedule_floats(mut st)
     for w in confirmed {
         let _ = st.parks.remove(w)
         if st.session.state.physical(w) is .Some(k) { st.session.state.clients[k].refused = 0 }
@@ -100,7 +137,7 @@ priv fn conceal(mut st: Station) needs { Bridge, Files } fails { Problem } {
     let reserve: Vec<Parked> = []
     let now = st.session.now
     for c in st.session.state.clients {
-        if c.suspended || c.exempt || st.session.state.visible(c) || !safe_to_act(st.backend.scan, c.window) { continue }
+        if c.suspended || c.exempt || st.session.state.visible(c) || !st.backend.scan.safe_to_act(c.window) { continue }
         let .Some((a, b)) = st.backend.scan.locate(c.window) else { continue }
         let current = st.backend.scan.apps[a].windows[b].frame
         if !on_screen(st.session.screens, current) { continue }
