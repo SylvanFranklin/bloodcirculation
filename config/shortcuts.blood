@@ -1,0 +1,140 @@
+namespace ventricle
+
+@derive(std.Json)
+pub struct Shortcuts {
+    @std.Json(omit_empty)
+    pub defaults: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub modifier: Option<str> = .None
+    @std.Json(omit_empty)
+    pub option_click_keep_visible: Option<bool> = .None
+    @std.Json(omit_empty)
+    pub bindings: Map<str, str> = Map.new()
+}
+
+@derive(std.Json, Eq, std.Show)
+pub struct Chord {
+    pub mods: u64
+    pub key: str
+}
+
+@derive(std.Json)
+pub struct Shortcut {
+    pub chord: Chord
+    pub command: str
+    pub builtin: bool
+}
+
+pub const ALT: u64 = 1
+pub const SHIFT: u64 = 2
+pub const CTRL: u64 = 4
+pub const CMD: u64 = 8
+
+priv fn key_name(key: str) -> str fails { Problem } {
+    if key.is_empty() { fail problem("shortcut is missing a key") }
+    if std.text.decode_char(key, 0).len == key.len() { return key.clone() }
+    match key {
+        "enter" => "return"
+        "delete" => "backspace"
+        "esc" => "escape"
+        "left" | "right" | "up" | "down" | "return" | "tab" | "space" | "backspace" | "escape" |
+        "forwarddelete" | "home" | "end" | "pageup" | "pagedown" => key.clone()
+        _ => {
+            if key.starts_with("f") {
+                let fn_key = std.num.parse_u64(key[1..]) ?? 0
+                if fn_key > 0 && fn_key <= 12 { return "f$fn_key" }
+            }
+            fail problem("unknown key $key")
+        }
+    }
+}
+
+pub fn chord(source: str) -> Chord fails { Problem } {
+    let compact = std.text.lower(std.text.join(std.text.split_whitespace(source), ""))
+    let split = if compact.ends_with("++") { compact.len() - 2 } else { compact.rfind("+") ?? 0 }
+    if split == 0 { fail problem("shortcut needs alt, cmd or ctrl") }
+    let mods: u64 = 0
+    for part in compact[0..split].clone().split("+") {
+        let mask = match part {
+            "alt" | "opt" | "option" => ALT
+            "shift" => SHIFT
+            "ctrl" | "control" => CTRL
+            "cmd" | "command" => CMD
+            "" => continue
+            _ => fail problem("unknown modifier $part")
+        }
+        if mods & mask != 0 { fail problem("modifier $part appears twice") }
+        mods |= mask
+    }
+    if mods & (CTRL | ALT | CMD) == 0 { fail problem("shortcut needs alt, cmd or ctrl") }
+    Chord { mods, key: key_name(compact[split + 1..].clone())? }
+}
+
+pub fn Shortcuts.base(s: Shortcuts) -> u64 fails { Problem } {
+    if s.modifier is .Some(name) {
+        let mods = chord("$name+a")?.mods
+        if mods & SHIFT != 0 { fail problem("shortcuts.modifier can't include shift") }
+        return mods
+    }
+    ALT
+}
+
+pub fn Shortcuts.validate(s: Shortcuts) fails { Problem } {
+    let _ = s.base()?
+    let used: Vec<Chord> = []
+    let any = s.defaults ?? true
+    for key in s.bindings.keys_view() {
+        let c = chord(key)?
+        if used.contains(c) { fail problem("duplicate shortcut $key") }
+        used.push(c)
+        let raw = s.bindings.get(key) ?? ""
+        let act = parse_action(raw, true)?
+        if act.verb != "none" { any = true }
+    }
+    if !any { fail problem("shortcuts.defaults = false needs at least one binding with a command") }
+}
+
+priv fn add_default(mut out: Vec<Shortcut>, mods: u64, key: str, command: str) {
+    let c = Chord { mods, key: key.clone() }
+    for existing in out { if existing.chord == c { return } }
+    out.push(Shortcut { chord: c, command: command.clone(), builtin: true })
+}
+
+pub fn Shortcuts.plan(s: Shortcuts, named: [u64], scratchpad: bool) -> Vec<Shortcut> fails { Problem } {
+    let out: Vec<Shortcut> = []
+    for key in s.bindings.keys_view() {
+        out.push(Shortcut { chord: chord(key)?, command: (s.bindings.get(key) ?? "").trim(), builtin: false })
+    }
+    if s.defaults ?? true {
+        let b = s.base()?
+        for n in 1..=36 {
+            let active = n <= 10
+            for id in named { if n == id { active = true } }
+            if !active { continue }
+            let name = label(n)
+            let key = if n == 10 { "0" } else { std.text.ascii_lower_str(name) }
+            add_default(mut out, b, key, "switch $name")
+            add_default(mut out, b | SHIFT, key, "move $name")
+        }
+        add_default(mut out, b, "tab", "back-and-forth")
+        add_default(mut out, b | SHIFT, "tab", "move-workspace next")
+        add_default(mut out, b, "`", "focus next")
+        add_default(mut out, b | SHIFT, "`", "focus prev")
+        let dirs = ["left", "down", "up", "right"]
+        let keys = ["h", "j", "k", "l"]
+        for i in 0..4 {
+            add_default(mut out, b, keys[i], "focus ${dirs[i]}")
+            add_default(mut out, b | SHIFT, keys[i], "move-direction ${dirs[i]}")
+        }
+        add_default(mut out, b, "/", "layout")
+        add_default(mut out, b, "-", "resize shrink")
+        add_default(mut out, b, "=", "resize grow")
+        add_default(mut out, b | SHIFT, "space", "float")
+        add_default(mut out, b | SHIFT, "f", "fullscreen")
+    }
+    if scratchpad {
+        add_default(mut out, ALT, "\\", "scratchpad toggle")
+        add_default(mut out, ALT | SHIFT, "\\", "scratchpad mark")
+    }
+    out
+}

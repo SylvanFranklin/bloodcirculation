@@ -1,0 +1,166 @@
+namespace ventricle
+
+@derive(Copy, std.Json, Eq)
+pub struct Gaps {
+    pub inner: i64 = 0
+    pub top: i64 = 0
+    pub bottom: i64 = 0
+    pub left: i64 = 0
+    pub right: i64 = 0
+}
+
+@derive(std.Json)
+pub struct Settings {
+    pub hud: bool = true
+    pub hud_style: str = "icons"
+    pub hud_position: str = "bottom"
+    pub layout: str = "dwindle"
+    pub update_channel: str = "stable"
+    pub mouse_follows_focus: str = "off"
+    pub trackpad_swipe: bool = true
+    pub trackpad_swipe_fingers: i64 = 3
+    pub trackpad_swipe_threshold: i64 = 15
+    pub trackpad_swipe_suppress_scroll: bool = true
+    pub menu_bar_icon: str = "full"
+    pub pause_on_builtin_display: bool = false
+    pub per_display_workspaces: bool = false
+    pub float_new_windows: bool = false
+    pub single_window_max_width: i64 = 0
+    pub single_window_max_height: i64 = 0
+    pub workspace_order: Vec<Address> = []
+    pub gaps: Gaps = Gaps {}
+}
+
+pub fn Settings.spacing(s: Settings) -> Spacing {
+    Spacing {
+        inner: s.gaps.inner, top: s.gaps.top, bottom: s.gaps.bottom, left: s.gaps.left, right: s.gaps.right,
+        single_window_max_width: s.single_window_max_width, single_window_max_height: s.single_window_max_height
+    }
+}
+
+pub fn lab_keys() -> Vec<str> {
+    ["scratchpad", "activity", "focus_follows_mouse", "window_overlay", "command_tab",
+     "swipe_scrub", "focus_border", "dim_inactive_displays"]
+}
+
+pub fn setting_keys() -> Vec<str> {
+    ["hud", "hud_style", "hud_position", "layout", "update_channel", "mouse_follows_focus",
+     "trackpad_swipe", "trackpad_swipe_fingers", "trackpad_swipe_threshold", "trackpad_swipe_suppress_scroll",
+     "menu_bar_icon", "pause_on_builtin_display", "per_display_workspaces", "float_new_windows",
+     "single_window_max_width", "single_window_max_height"]
+}
+
+pub fn gap_keys() -> Vec<str> { ["inner", "top", "bottom", "left", "right"] }
+
+pub fn choice_keys(name: str) -> Vec<str> {
+    match name {
+        "hud_style" => ["icons", "layouts"]
+        "hud_position" => ["bottom", "top"]
+        "layout" => ["dwindle", "columns"]
+        "update_channel" => ["stable", "dev"]
+        "mouse_follows_focus" => ["off", "display", "window"]
+        "menu_bar_icon" => ["full", "compact", "off"]
+        _ => []
+    }
+}
+
+pub fn as_bool(v: toml.Value, key: str) -> bool fails { Problem } {
+    if v is .Bool(n) { return n }
+    fail problem("expected a boolean for $key")
+}
+
+pub fn as_str(v: toml.Value, key: str) -> str fails { Problem } {
+    if v is .Str(text) { return text.clone() }
+    fail problem("expected a string for $key")
+}
+
+pub fn as_workspace(v: toml.Value) -> Address fails { Problem } {
+    if v is .Int(n) && n >= 1 && n <= 10 { return address(n.to_u64()) }
+    if v is .Str(text) { return address(workspace(text)?) }
+    fail problem("workspace must be 1 through 10 or A through Z")
+}
+
+priv fn points(v: toml.Value, key: str, low: i64, high: i64, zero: bool) -> i64 fails { Problem } {
+    if v is .Int(n) && ((zero && n == 0) || (n >= low && n <= high)) { return n }
+    let valid = if zero { "0 or $low through $high" } else { "$low through $high" }
+    fail problem("settings.$key must be $valid")
+}
+
+priv fn choice(v: toml.Value, key: str) -> str fails { Problem } {
+    let value = as_str(v, key)?
+    let legal = choice_keys(key)
+    if !legal.contains(value) { fail problem("expected ${std.text.join(legal, ", ")} for settings.$key") }
+    value
+}
+
+priv fn parse_gaps(mut cfg: Config, raw: toml.Value) fails { Problem } {
+    let .Table(entries) = raw else { fail problem("settings.gaps must be a table") }
+    let outer = raw.get_int("outer") ?? 0
+    let gaps = Gaps { top: outer, bottom: outer, left: outer, right: outer }
+    for e in entries {
+        let n = points(e.value, "gaps.${e.key}", 0, if e.key == "inner" { 48 } else { 128 }, false)?
+        match e.key {
+            "inner" => gaps.inner = n
+            "outer" => cfg.outer = .Some(n)
+            "top" => gaps.top = n
+            "bottom" => gaps.bottom = n
+            "left" => gaps.left = n
+            "right" => gaps.right = n
+            _ => fail problem("unknown gap ${e.key}")
+        }
+    }
+    cfg.settings.gaps = gaps
+}
+
+pub fn load_settings(mut cfg: Config, raw: toml.Value) fails { Problem } {
+    let .Table(entries) = raw else { fail problem("settings must be a table") }
+    for e in entries {
+        match e.key {
+            "hud" => cfg.settings.hud = as_bool(e.value, e.key)?
+            "hud_style" => cfg.settings.hud_style = choice(e.value, e.key)?
+            "hud_position" => cfg.settings.hud_position = choice(e.value, e.key)?
+            "layout" => cfg.settings.layout = choice(e.value, e.key)?
+            "update_channel" => cfg.settings.update_channel = choice(e.value, e.key)?
+            "mouse_follows_focus" => cfg.settings.mouse_follows_focus = choice(e.value, e.key)?
+            "trackpad_swipe" => cfg.settings.trackpad_swipe = as_bool(e.value, e.key)?
+            "trackpad_swipe_fingers" => cfg.settings.trackpad_swipe_fingers = points(e.value, e.key, 3, 4, false)?
+            "trackpad_swipe_threshold" => cfg.settings.trackpad_swipe_threshold = points(e.value, e.key, 3, 40, false)?
+            "trackpad_swipe_suppress_scroll" => cfg.settings.trackpad_swipe_suppress_scroll = as_bool(e.value, e.key)?
+            "menu_bar_icon" => cfg.settings.menu_bar_icon = choice(e.value, e.key)?
+            "pause_on_builtin_display" => cfg.settings.pause_on_builtin_display = as_bool(e.value, e.key)?
+            "per_display_workspaces" => cfg.settings.per_display_workspaces = as_bool(e.value, e.key)?
+            "float_new_windows" => cfg.settings.float_new_windows = as_bool(e.value, e.key)?
+            "single_window_max_width" => cfg.settings.single_window_max_width = points(e.value, e.key, 320, 16384, true)?
+            "single_window_max_height" => cfg.settings.single_window_max_height = points(e.value, e.key, 320, 16384, true)?
+            "gaps" => parse_gaps(mut cfg, e.value)?
+            "workspace_order" => {
+                let .Array(items) = e.value else { fail problem("workspace_order must be an array") }
+                for v in items {
+                    let id = as_workspace(v)?
+                    if cfg.settings.workspace_order.contains(id) { fail problem("duplicate workspace in workspace_order") }
+                    cfg.settings.workspace_order.push(id)
+                }
+            }
+            _ => fail problem("unknown setting ${e.key}")
+        }
+    }
+}
+
+pub fn load_labs(mut cfg: Config, raw: toml.Value) fails { Problem } {
+    let .Table(entries) = raw else { fail problem("labs must be a table") }
+    let active = lab_keys()
+    for e in entries {
+        let on = as_bool(e.value, e.key)?
+        if active.contains(e.key) {
+            cfg.labs.insert(e.key.clone(), on)
+        } else {
+            match e.key {
+                "four_finger_swipe" => if on { cfg.settings.trackpad_swipe_fingers = 4 }
+                "portrait_edge_rows" | "physical_displays" | "recent_focus" | "swipe_switch" |
+                "empty_workspace_focus" | "float_follows_display" | "workspace_steps" |
+                "single_window_height" | "route_all_windows" | "menu_bar_icon_style" => ()
+                _ => fail problem("unknown lab ${e.key}")
+            }
+        }
+    }
+}

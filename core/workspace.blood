@@ -1,0 +1,73 @@
+namespace ventricle
+
+// Workspaces 1...10 are numeric, 11...36 are A...Z. Seven more banks
+// of ten IDs allow independent numbered workspaces on up to eight displays.
+pub const LAST_LETTER: u64 = 36
+pub const LAST_DESK: u64 = 106
+
+pub fn canonical(id: u64) -> u64 {
+    if id > LAST_LETTER { 1 + (id - 37) % 10 } else { id }
+}
+
+pub fn pool(id: u64) -> u64 {
+    if id > LAST_LETTER { 1 + (id - 37) / 10 } else { 0 }
+}
+
+pub fn local_id(number: u64, display: u64) -> u64 {
+    if display == 0 || number > 10 || number == 0 || display > 7 { return number }
+    36 + (display - 1) * 10 + number
+}
+
+pub fn label(id: u64) -> str {
+    let n = canonical(id)
+    if n <= 10 { return "$n" }
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    letters[n - 11..n - 10].clone()
+}
+
+pub fn workspace(raw: str) -> u64 fails { Problem } {
+    if raw.len() == 1 && std.text.is_ascii_alpha(raw.byte(0)) {
+        return (std.text.ascii_upper(raw.byte(0)) - 'A').to_u64() + 11
+    }
+    let n = std.num.parse_u64(raw) ?? 0
+    if n >= 1 && n <= 10 { return n }
+    fail problem("workspace must be 1 through 10 or A through Z, got ${std.json.encode(raw)}")
+}
+
+pub fn default_monitor(id: u64) -> str {
+    if id >= 6 && id <= 10 { "secondary" } else { "main" }
+}
+
+// On the public wire, numbers are integers and named workspaces are strings.
+@derive(Copy, Eq, std.Show)
+pub struct Address { pub id: u64 }
+
+pub fn address(id: u64) -> Address { Address { id: canonical(id) } }
+
+impl std.Json for Address {
+    fn absent() -> Address fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "workspace", found: .Missing }
+    }
+
+    fn from_json(bytes: [u8], mut at: u64) -> Address fails { std.json.Bad } {
+        std.Json.from_json_at(bytes, mut at, 0)?
+    }
+
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Address fails { std.json.Bad } {
+        let pos = std.json.skip_ws(bytes, at)
+        if pos < bytes.len && bytes[pos] == '"' {
+            let name = std.json.get_str(bytes, mut at)?
+            let n = workspace(name) ?? 0
+            if n != 0 { return address(n) }
+            fail std.json.Bad { at: pos, expected: "workspace", found: .Str }
+        }
+        let n: u64 = std.Json.from_json_at(bytes, mut at, depth)?
+        if n < 1 || n > 10 { fail std.json.Bad { at: pos, expected: "1 through 10", found: .Number } }
+        address(n)
+    }
+
+    fn to_json(a: Address, mut out: [u8], mut at: u64) {
+        if a.id <= 10 { std.Json.to_json(a.id, mut out, mut at) }
+        else { std.Json.to_json(label(a.id), mut out, mut at) }
+    }
+}

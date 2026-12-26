@@ -1,0 +1,21 @@
+namespace ventricle
+
+test "shortcut aliases and precedence" {
+    assert chord("Option + Shift + Delete")? == chord("shift+alt+backspace")?
+    assert chord("opt++")?.key == "+"
+    let short = Shortcuts {}
+    short.bindings.insert("alt+1", "none")
+    short.bindings.insert("ctrl+k", "focus up")
+    short.validate()?
+    let keys = short.plan([18], true)?
+    assert keys.len() == 40
+    assert keys[0].command == "none"
+    for spec in keys {
+        if spec.chord.key == "h" && spec.chord.mods == ALT { assert spec.command == "switch H" }
+    }
+    short.bindings.insert("control+k", "focus down")
+    assert (try short.validate()).is_err()
+    for s in ["shift+k", "opt+alt+7", "option+", "alt+f13", "opt+hello"] {
+        assert (try chord(s)).is_err()
+    }
+}

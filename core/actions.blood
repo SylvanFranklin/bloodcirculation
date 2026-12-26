@@ -1,0 +1,86 @@
+namespace ventricle
+
+// Use the same grammar for configuration, control socket and interactive input.
+// A shortcut may only select window and layout commands, never agent lifecycle operations.
+@derive(std.Json, Eq, std.Show)
+pub struct Action {
+    pub verb: str
+    pub arg: str = ""
+    pub desk: u64 = 0
+    pub value: u64 = 0
+    pub follow: bool = false
+}
+
+pub fn is_direction(s: str) -> bool {
+    s == "left" || s == "right" || s == "up" || s == "down"
+}
+
+pub fn is_step(s: str) -> bool { s == "next" || s == "prev" }
+
+pub fn parse_action(line: str, binding: bool) -> Action fails { Problem } {
+    if line.len() > 4096 || line.contains("\n") || line.contains("\r") || line.contains("\0") {
+        fail problem("invalid control request")
+    }
+    let parts = std.text.split_whitespace(line)
+    if parts.is_empty() { fail problem("missing command") }
+    let n = parts.len()
+    let a = Action { verb: parts[0].clone(), arg: parts.get(1) ?? "" }
+    let verb = a.verb.clone()
+    if n == 1 {
+        match verb {
+            "back-and-forth" | "layout" | "fullscreen" | "float" | "pin" | "balance" | "retile" => return a
+            "none" if binding => return a
+            "status" | "debug" | "settings" | "open-settings" | "open-accessibility" |
+            "check-for-updates" | "toggle-launch-at-login" | "pause" | "resume" | "restart" |
+            "quit" | "restore-command-tab" | "wrong" if !binding => return a
+            _ => ()
+        }
+    }
+    if verb == "move-workspace" {
+        a.arg = if n == 1 { "next" } else { line.trim()[14..].trim() }
+        return a
+    }
+    if verb == "switch" && n == 2 {
+        if !is_step(a.arg) { a.desk = workspace(a.arg)? }
+        return a
+    }
+    if (verb == "move" || verb == "move-tab") && (n == 2 || n == 3) {
+        if n == 3 {
+            if parts[1] == "--follow" { a.arg = parts[2].clone() }
+            else if parts[2] != "--follow" { fail problem("expected --follow") }
+            a.follow = true
+        }
+        if verb == "move-tab" || !is_step(a.arg) { a.desk = workspace(a.arg)? }
+        return a
+    }
+    if n == 2 {
+        if verb == "focus" && (is_direction(a.arg) || is_step(a.arg)) { return a }
+        if verb == "move-direction" && is_direction(a.arg) { return a }
+        if verb == "resize" && (a.arg == "shrink" || a.arg == "grow") { return a }
+        if !binding && verb == "scratchpad" && (a.arg == "toggle" || a.arg == "mark") { return a }
+        if !binding && verb == "open" { return a }
+    }
+    if verb == "resize" && n == 3 && (a.arg == "width" || a.arg == "height") {
+        a.value = std.num.parse_u64(parts[2]) ?? 0
+        if a.value == 0 || a.value > 16384 { fail problem("resize points must be between 1 and 16384") }
+        return a
+    }
+    if !binding && verb == "move-app" && n == 3 {
+        a.desk = workspace(parts[2])?
+        return a
+    }
+    if !binding && verb == "switch-target" && (n == 2 || n == 4) {
+        a.desk = workspace(parts[1])?
+        a.arg = ""
+        if n == 4 {
+            if parts[2] != "--slot" && parts[2] != "--window" { fail problem("expected --slot ID or --window ID") }
+            a.arg = parts[2].clone()
+            let raw: Option<u64> = try std.num.parse_u64(parts[3])
+            let .Some(num) = raw else { fail problem("expected a numeric ID") }
+            if a.arg == "--window" && num > 4294967295 { fail problem("window number out of range") }
+            a.value = num
+        }
+        return a
+    }
+    fail problem("unknown command ${std.json.encode(line)}")
+}

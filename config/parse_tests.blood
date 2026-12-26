@@ -1,0 +1,58 @@
+namespace ventricle
+
+test "annotated config, ordered route rules and built-in dispositions" {
+    provide { std.sys.Host } {
+        let c = parse_config(read_text("config.example.toml")?)?
+        assert c.settings.spacing() == Spacing {}
+        assert c.rules.len() == 7 && c.workspaces.len() == 3
+        assert c.enabled(14) && !c.enabled(15)
+        assert c.monitor(9) == "main" && c.monitor(10) == "secondary"
+        assert c.launch(2) == "com.tinyspeck.slackmacgap"
+        assert c.disposition("COM.APPLE.Stickies", .None, false, false).forced_tile
+        assert c.disposition("com.apple.Calculator", .None, true, false).floating
+        let routed = c.disposition("com.apple.safari", .Some("WORK — planner"), false, false)
+        assert routed.home == 3 && routed.every && routed.floating
+        assert c.disposition("com.granola.app", .None, true, true).ignored
+        assert !c.disposition("example.test", .None, false, true).floating
+    }
+}
+
+test "legacy labs, gap fallbacks, first match and single-letter workspaces" {
+    let cfg = parse_config(r#"version=1
+[settings]
+workspace_order = ["R", 3]
+trackpad_swipe_fingers = 3
+[settings.gaps]
+outer=20
+left=0
+[labs]
+four_finger_swipe=true
+scratchpad=true
+[[rules]]
+bundle_id="com.example.Test"
+workspace="r"
+windows="all"
+action="route"
+[[rules]]
+title_contains="file"
+action="pin"
+"#)?
+    assert cfg.settings.gaps == Gaps { top: 20, bottom: 20, right: 20 }
+    assert cfg.settings.trackpad_swipe_fingers == 3 && cfg.lab("scratchpad")
+    assert cfg.labs.len() == 1
+    let pol = cfg.disposition("com.example.test", .Some("File"), true, false)
+    assert pol.home == 28 && !pol.pinned && pol.every
+    assert cfg.ordered()[0] == 28
+}
+
+test "rejects invalid settings, unknown keys, unsafe IDs and duplicate workspaces" {
+    for body in [
+        "[labs]\nmissing=true", "[settings]\nworkspace_order=['A','a']",
+        "[settings]\nsingle_window_max_width=319", "[settings.gaps]\ninner=49",
+        "[[rules]]\nbundle_id='com.test'\naction='route'", "[[rules]]\ntitle_contains=''\naction='float'",
+        "[[workspaces]]\nworkspace=1\nlaunch='-bad.argument'", "[shortcuts]\ndefaults=false",
+        "something=1", "[settings]\nhud='false'", "[settings]\nlayout='row'",
+        "[settings]\ntrackpad_swipe_fingers=2", "[[rules]]\nbundle_id='org.a'\naction='float'\nwindows='all'"] {
+        assert (try parse_config("version=1\n$body")).is_err()
+    }
+}

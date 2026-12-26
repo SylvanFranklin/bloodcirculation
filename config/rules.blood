@@ -1,0 +1,142 @@
+namespace ventricle
+
+@derive(std.Json)
+pub struct Rule {
+    pub index: u64 = 0
+    @std.Json(omit_empty)
+    pub bundle_id: Option<str> = .None
+    @std.Json(omit_empty)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty)
+    pub title_contains: Option<str> = .None
+    pub action: str = ""
+    @std.Json(omit_empty)
+    pub workspace: Option<Address> = .None
+    @std.Json(omit_empty)
+    pub windows: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Assignment {
+    pub workspace: Address
+    @std.Json(omit_empty)
+    pub monitor: Option<str> = .None
+    @std.Json(omit_empty)
+    pub launch: Option<str> = .None
+}
+
+pub fn valid_bundle(id: str) -> bool {
+    if id.is_empty() || id.len() > 255 || !std.text.is_ascii_alnum(id.byte(0)) || !id.contains(".") { return false }
+    let dot = false
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if c == '.' {
+            if dot { return false }
+            dot = true
+        } else {
+            if !std.text.is_ascii_alnum(c) && c != '-' && c != '_' { return false }
+            dot = false
+        }
+    }
+    !dot
+}
+
+pub fn Rule.validate(r: Rule) fails { Problem } {
+    if r.bundle_id.is_none() && r.title.is_none() && r.title_contains.is_none() {
+        fail problem("window rule must contain at least one matcher")
+    }
+    if r.bundle_id is .Some(id) && !valid_bundle(id) { fail problem("invalid window rule bundle_id") }
+    if r.title_contains is .Some(t) && t.is_empty() { fail problem("title_contains cannot be empty") }
+    if r.action == "route" {
+        if r.workspace.is_none() { fail problem("route rule requires workspace") }
+        if r.windows is .Some(w) && w != "all" && w != "first" { fail problem("windows must be first or all") }
+    } else {
+        if r.action != "tile" && r.action != "pin" && r.action != "float" && r.action != "ignore" {
+            fail problem("unknown window rule action ${r.action}")
+        }
+        if r.workspace.is_some() { fail problem("${r.action} rule cannot specify workspace") }
+        if r.windows.is_some() { fail problem("${r.action} rule cannot specify windows") }
+    }
+}
+
+pub fn parse_rule(raw: toml.Value, index: u64) -> Rule fails { Problem } {
+    let .Table(entries) = raw else { fail problem("rule $index must be a table") }
+    let rule = Rule { index }
+    for e in entries {
+        match e.key {
+            "bundle_id" => rule.bundle_id = .Some(as_str(e.value, e.key)?)
+            "title" => rule.title = .Some(as_str(e.value, e.key)?)
+            "title_contains" => rule.title_contains = .Some(as_str(e.value, e.key)?)
+            "action" => rule.action = as_str(e.value, e.key)?
+            "workspace" => rule.workspace = .Some(as_workspace(e.value)?)
+            "windows" => rule.windows = .Some(as_str(e.value, e.key)?)
+            _ => fail problem("unknown rule field ${e.key}")
+        }
+    }
+    rule.validate()?
+    rule
+}
+
+pub fn parse_assignment(raw: toml.Value) -> Assignment fails { Problem } {
+    let .Table(entries) = raw else { fail problem("workspace must be a table") }
+    let a = Assignment { workspace: address(0) }
+    for e in entries {
+        match e.key {
+            "workspace" => a.workspace = as_workspace(e.value)?
+            "monitor" => a.monitor = .Some(as_str(e.value, e.key)?)
+            "launch" => a.launch = .Some(as_str(e.value, e.key)?)
+            _ => fail problem("unknown workspace field ${e.key}")
+        }
+    }
+    if a.workspace.id == 0 { fail problem("missing workspace") }
+    if a.launch.is_none() && a.monitor.is_none() { fail problem("workspace requires monitor or launch") }
+    if a.monitor is .Some(m) && m.trim().is_empty() { fail problem("monitor cannot be empty") }
+    if a.launch is .Some(id) && !valid_bundle(id) { fail problem("invalid workspace launch bundle ID") }
+    a
+}
+
+pub fn default_floats(id: str) -> bool {
+    match std.text.ascii_lower_str(id) {
+        "com.apple.stickies" | "com.apple.calculator" | "com.apple.dictionary" | "com.apple.clock" |
+        "com.apple.weather" | "com.apple.systempreferences" | "com.apple.passwords" | "com.apple.photobooth" |
+        "com.apple.voicememos" | "com.apple.digitalcolormeter" | "com.apple.archiveutility" |
+        "com.apple.keychainaccess" | "com.1password.1password" | "com.agilebits.onepassword7" |
+        "com.bitwarden.desktop" | "com.raycast.macos" | "com.runningwithcrayons.alfred" |
+        "pl.maketheweb.cleanshotx" | "anomaly.hex" | "com.kitlangton.hex2" => true
+        _ => false
+    }
+}
+
+@derive(Copy, Eq, std.Json)
+pub struct Disposition {
+    pub home: u64 = 0
+    pub every: bool = false
+    pub floating: bool = false
+    pub forced_tile: bool = false
+    pub pinned: bool = false
+    pub ignored: bool = false
+}
+
+pub fn Config.disposition(cfg: Config, bundle: str, title: Option<str>, resizable: bool, tiled: bool) -> Disposition {
+    let policy = Disposition { floating: (!resizable && !tiled) || default_floats(bundle) }
+    let folded: Option<str> = .None
+    for r in cfg.rules {
+        if r.bundle_id is .Some(id) && !std.text.eq_ignore_ascii_case(id, bundle) { continue }
+        if r.title.is_some() && r.title != title { continue }
+        if r.title_contains is .Some(text) {
+            let .Some(value) = title else { continue }
+            if folded.is_none() { folded = .Some(std.text.lower(value)) }
+            if folded is .Some(lower) && !lower.contains(std.text.lower(text)) { continue }
+        }
+        if r.action == "ignore" { return Disposition { ignored: true } }
+        if r.action == "pin" { return Disposition { pinned: true, floating: true } }
+        if r.action == "float" { return Disposition { floating: true } }
+        if r.action == "tile" { return Disposition { forced_tile: true } }
+        if r.workspace is .Some(home) {
+            policy.home = home.id
+            policy.every = r.title.is_some() || r.title_contains.is_some() || r.windows == .Some("all")
+        }
+        break
+    }
+    policy
+}

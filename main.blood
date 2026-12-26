@@ -25,6 +25,10 @@ pub fn command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Problem } {
     if rest.contains("--help") || rest.contains("-h") || (cmd == "ctl" && (rest.get(0) ?? "") == "help") {
         return help_text(cmd)?
     }
+    if cmd == "config-check" && rest.len() == 1 {
+        let _ = parse_config(read_text(rest[0])?)?
+        return "configuration is valid"
+    }
     if cmd == "replay" && rest.len() == 1 { return run_replay(read_text(rest[0])?)? }
     fail usage(help_text(cmd)?)
 }

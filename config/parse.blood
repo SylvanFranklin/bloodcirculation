@@ -1,0 +1,98 @@
+namespace ventricle
+
+pub struct Config {
+    pub settings: Settings = Settings {}
+    pub outer: Option<i64> = .None
+    pub labs: Map<str, bool> = Map.new()
+    pub shortcuts: Shortcuts = Shortcuts {}
+    pub rules: Vec<Rule> = []
+    pub workspaces: Vec<Assignment> = []
+}
+
+pub fn Config.lab(cfg: Config, name: str) -> bool { cfg.labs.get(name) ?? false }
+
+pub fn Config.assignment(cfg: Config, id: u64) -> Option<u64> {
+    cfg.workspaces.find_index { x => x.workspace.id == canonical(id) }
+}
+
+pub fn Config.monitor(cfg: Config, id: u64) -> str {
+    if cfg.assignment(id) is .Some(i) && cfg.workspaces[i].monitor is .Some(name) { return name.clone() }
+    default_monitor(id)
+}
+
+pub fn Config.launch(cfg: Config, id: u64) -> str {
+    if cfg.assignment(id) is .Some(i) && cfg.workspaces[i].launch is .Some(name) { return name.clone() }
+    ""
+}
+
+pub fn Config.routed(cfg: Config, id: u64) -> bool {
+    for r in cfg.rules { if r.workspace == .Some(address(id)) { return true } }
+    false
+}
+
+pub fn Config.enabled(cfg: Config, id: u64) -> bool {
+    id <= 10 || cfg.assignment(id).is_some() || cfg.routed(id)
+}
+
+pub fn Config.ordered(cfg: Config) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for key in cfg.settings.workspace_order { out.push(key.id) }
+    for id in 1..=LAST_LETTER { if !out.contains(id) { out.push(id) } }
+    out
+}
+
+priv fn parse_shortcuts(raw: toml.Value) -> Shortcuts fails { Problem } {
+    let .Table(entries) = raw else { fail problem("shortcuts must be a table") }
+    let s = Shortcuts {}
+    for e in entries {
+        match e.key {
+            "defaults" => s.defaults = .Some(as_bool(e.value, e.key)?)
+            "modifier" => s.modifier = .Some(as_str(e.value, e.key)?)
+            "option_click_keep_visible" => s.option_click_keep_visible = .Some(as_bool(e.value, e.key)?)
+            "bindings" => {
+                let .Table(bindings) = e.value else { fail problem("shortcut bindings must be a table") }
+                for b in bindings { s.bindings.insert(b.key.clone(), as_str(b.value, b.key)?) }
+            }
+            _ => fail problem("unknown shortcut field ${e.key}")
+        }
+    }
+    s.validate()?
+    s
+}
+
+pub fn parse_config(source: str) -> Config fails { Problem } {
+    let raw = toml.parse(source) catch {
+        toml.Error { line, col, msg, .. } => fail problem("config.toml at $line:$col $msg")
+    }
+    let .Table(entries) = raw else { fail problem("expected TOML table") }
+    let cfg = Config {}
+    if raw.get_int("version") != .Some(1) { fail problem("config must specify version = 1") }
+    // Retired swipe preference supplies a default only when the modern key is absent.
+    for e in entries { if e.key == "labs" { load_labs(mut cfg, e.value)? } }
+    for e in entries {
+        match e.key {
+            "version" | "labs" => ()
+            "settings" => load_settings(mut cfg, e.value)?
+            "shortcuts" => cfg.shortcuts = parse_shortcuts(e.value)?
+            "rules" => {
+                let .Array(rules) = e.value else { fail problem("rules must be an array of tables") }
+                for r in rules {
+                    let rule = parse_rule(r, cfg.rules.len() + 1)?
+                    cfg.rules.push(rule)
+                }
+            }
+            "workspaces" => {
+                let .Array(items) = e.value else { fail problem("workspaces must be an array of tables") }
+                for item in items {
+                    let a = parse_assignment(item)?
+                    if cfg.assignment(a.workspace.id).is_some() {
+                        fail problem("workspace ${label(a.workspace.id)} is configured more than once")
+                    }
+                    cfg.workspaces.push(a)
+                }
+            }
+            _ => fail problem("unknown configuration field ${e.key}")
+        }
+    }
+    cfg
+}
