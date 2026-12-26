@@ -49,8 +49,20 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Brid
     if !a.automatic { fail problem("automatic tiling is paused") }
     if !a.stopping.is_empty() { fail problem("agent is stopping") }
     if a.st.backend.scan.sleeping || a.st.backend.scan.overview { fail problem("desktop transition in progress") }
-    let id = a.st.session.state.active()
     let v = action.verb.clone()
+    // A newly launched application can precede the next observation.
+    // Give it one fresh survey before reporting a missing bundle.
+    let needs_tile = v == "move-direction" || (v == "focus" && is_direction(action.arg))
+    let pending = a.st.session.transient.handoff.len() != 0
+    let index = a.st.session.state.index(a.st.session.state.focused)
+    if (v == "move-app" && !a.st.session.state.has_bundle(action.arg)) ||
+       (needs_tile && pending && index is .Some(i) && a.st.session.state.clients[i].mode != .Tile) {
+        a.cycle(true)?
+        if !a.automatic || a.st.backend.scan.overview || a.st.backend.scan.sleeping {
+            fail problem("desktop transition in progress")
+        }
+    }
+    let id = a.st.session.state.active()
     if v == "retile" {
         a.st.accepted = Map.new()
         a.cycle(true)?

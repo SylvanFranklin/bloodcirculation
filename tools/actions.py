@@ -109,14 +109,14 @@ def check(spec, folder):
     env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(folder))
     env.pop("BLOODCIRCULATION_CONFIG", None)
     path = folder / "desktop.json"
-    path.write_text(json.dumps(desktop(spec["n"], spec["focus"])))
+    path.write_text(json.dumps(spec.get("desktop") or desktop(spec["n"], spec["focus"])))
     (folder / "config.toml").write_text(spec.get("config", "version=1\n"))
 
     def ctl(line):
         return subprocess.run([EXE, "ctl", *line.split()], capture_output=True, text=True,
                               env=env, timeout=6)
 
-    proc = subprocess.Popen([EXE, "simulate", path], env=env)
+    proc = subprocess.Popen([EXE, "simulate", path, "--step"], env=env)
     try:
         deadline = time.monotonic() + 5
         while not (folder / "control.sock").is_socket():

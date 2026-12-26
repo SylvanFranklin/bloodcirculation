@@ -8,8 +8,10 @@ pub struct FocusTarget {
 
 pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: bool) -> FocusTarget {
     let id = source
-    let located = false
-    if slot == 0 && s.state.visit == 0 && s.transient.pointer_display is .Some(n) &&
+    let unowned = slot == 0 && s.transient.unmanaged.valid() && s.transient.external.is_some() &&
+                  s.transient.guarded != s.transient.external && !s.state.empty_choice && !s.state.directed_empty
+    let located = unowned
+    if !unowned && slot == 0 && s.state.visit == 0 && s.transient.pointer_display is .Some(n) &&
        n < s.state.lanes.len() && s.state.lanes[n].active != 0 {
         id = s.state.lanes[n].active
         located = true
@@ -47,7 +49,12 @@ pub fn Session.direction(s: Session, source: u64, slot: u64, dir: str, recent: b
     if (away || slot == 0) && s.state.shown(s.state.visit) { id = s.state.visit }
     let d = s.monitor(id)
     let origin = s.area(id)
-    let local = s.projection(id)
+    if unowned {
+        origin = s.transient.unmanaged
+        d = screen_at(s.screens, origin.cx(), origin.cy()) ?? d
+        id = s.state.lanes[d].active
+    }
+    let local = if id == 0 { [] } else { s.projection(id) }
     let tiled = false
     if !away && s.state.index(slot) is .Some(i) {
         tiled = s.state.clients[i].mode == .Tile
@@ -189,6 +196,15 @@ priv fn split_edit(mut s: Session, slot: u64, id: u64, a: Action) fails { Proble
     s.touch()
 }
 
+// Control commands name an exact running bundle. TOML matchers have
+// separate, case-insensitive semantics.
+pub fn State.has_bundle(state: State, bundle: str) -> bool {
+    for c in state.clients {
+        if (c.mode != .Scratch || c.scratch_shown) && c.bundle == bundle { return true }
+    }
+    false
+}
+
 pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
     let id = s.state.active()
     let slot = s.state.focused
@@ -249,6 +265,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             }
         }
         "move-app" => {
+            if !s.state.has_bundle(a.arg) { fail problem("No managed window found for ${a.arg}") }
             let dest = s.resolve(a.desk, s.state.display)
             s.require_desk(dest)?
             let slots: Vec<u64> = []
@@ -261,14 +278,21 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
             let arrived: u64 = 0
             for key in slots {
                 let .Some(i) = s.state.index(key) else { continue }
-                if !std.text.eq_ignore_ascii_case(s.state.clients[i].bundle, a.arg) { continue }
+                if s.state.clients[i].bundle != a.arg { continue }
                 if dest == s.state.clients[i].desk { continue }
                 if key == focused && s.state.clients[i].mode != .Pin {
                     sending_focus = true
                     s.state.focused = 0
                 }
                 s.relocate(key, dest, true)?
-                if s.state.shown(dest) { s.state.remember_tile(key) }
+                if s.state.shown(dest) {
+                    s.state.remember_tile(key)
+                    if s.state.desks[dest].fullscreen && s.state.clients[i].mode == .Tile {
+                        s.state.remember_focus(dest, key)
+                    }
+                } else if s.state.clients[i].mode != .Pin && !s.state.clients[i].exempt {
+                    s.transient.guarded = .Some(s.state.clients[i].window)
+                }
                 arrived = key
             }
             // A visible destination brings each arrival forward. Request
@@ -285,8 +309,17 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                 let target = s.direction(id, slot, a.arg, true)
                 if target.desk != 0 {
                     if target.desk == id { s.choose(target.slot, true); s.touch() }
-                    else {
-                        s.show(target.desk, target.slot, .Command)?
+                    else if target.slot != 0 {
+                        // Both workspaces stay visible. Remember where we
+                        // came from without marking the window as parked.
+                        if s.state.index(slot) is .Some(i) && s.state.clients[i].desk == id &&
+                            s.state.clients[i].focusable() && s.transient.guarded != s.state.window(slot) {
+                            s.state.remember_focus(id, slot)
+                        }
+                        s.choose(target.slot, true)
+                        s.touch()
+                    } else {
+                        s.show(target.desk, 0, .Command)?
                         s.state.directed_empty = s.state.focused == 0
                     }
                 }
@@ -300,6 +333,7 @@ pub fn Session.execute(mut s: Session, a: Action) fails { Problem } {
                 s.state.desks[id].fullscreen = false
                 s.state.desks[id].tree.flip()
             } else {
+                s.state.remember_focus(id, slot)
                 s.state.desks[id].fullscreen = !s.state.desks[id].tree.empty() && !s.state.desks[id].fullscreen
                 if s.state.desks[id].fullscreen { s.raise_slot = slot }
             }

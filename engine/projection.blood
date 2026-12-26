@@ -143,13 +143,13 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, selection: Selection) 
     let old = s.state.lanes[d].active
     let chosen = target
     if current != 0 && current != id && s.state.index(s.state.focused) is .Some(i) &&
-        s.state.clients[i].desk == current && s.state.clients[i].listed() &&
+        s.state.clients[i].desk == current && s.state.clients[i].focusable() &&
         (old == current || s.transient.guarded != .Some(s.state.clients[i].window)) {
         s.state.remember_focus(current, s.state.focused)
     }
     if target != 0 {
         let .Some(i) = s.state.index(target) else { fail problem("unknown window or slot") }
-        if s.state.clients[i].desk != id || !s.state.clients[i].listed() { fail problem("target is not on that workspace") }
+        if s.state.clients[i].desk != id || !s.state.clients[i].focusable() { fail problem("target is not on that workspace") }
     }
     if old != id {
         for c in mut s.state.clients {
@@ -159,7 +159,10 @@ pub fn Session.show(mut s: Session, id: u64, target: u64, selection: Selection) 
         s.state.lanes[d].active = id
     } else if current == id && selection == .Cycle && chosen == 0 {
         let tiles = s.state.tiles(id)
-        if !tiles.is_empty() {
+        if tiles.is_empty() {
+            if s.state.index(s.state.focused) is .Some(i) && s.state.clients[i].desk == id &&
+                s.state.clients[i].focusable() { chosen = s.state.focused }
+        } else {
             let favorite = s.state.desks[id].last
             chosen = if !tiles.contains(s.state.focused) && tiles.contains(favorite) { favorite }
                      else { next_member(tiles, s.state.focused, false, .Wrap) }

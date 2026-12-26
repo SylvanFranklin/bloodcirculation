@@ -36,7 +36,7 @@ Diagnostics & Testing:
   doctor [hours]             Summarize the arrangement journal
   bench [--reconcile]        Time 256 simulated windows across two displays
   key-plan                   Inspect physical key translations without registering them
-  simulate <desktop.json>    Run a sandbox desktop through the control socket
+  simulate FILE [--step]     Run a sandbox desktop through the control socket
   --playground [pane]        Open read-only previews with sample windows
   --render <pane> <out.png>  Render an offscreen preview
   replay <fixture.json>      Replay a recorded observation fixture
@@ -55,7 +55,7 @@ Usage: bloodcirculation import-spaceman [--dry-run] [path]
 The default source is Spaceman's Application Support directory, then ~/.config/spaceman/config.toml.
 Use --dry-run to validate and report counts without writing."##
         "agent" => "Start the menu bar agent. Use bloodcirculation ctl quit to restore windows and exit."
-        "simulate" => "Usage: bloodcirculation simulate <desktop.json>"
+        "simulate" => "Usage: bloodcirculation simulate <desktop.json> [--step]\n\n--step disables idle scans after startup. Use ctl retile to request one."
         "bench" => r##"Time a steady desktop of 256 simulated windows on two displays.
 
 Usage: bloodcirculation bench [--reconcile]

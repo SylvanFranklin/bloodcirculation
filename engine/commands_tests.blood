@@ -30,7 +30,8 @@ test "cross-display moves, focus and exact window targeting" {
     assert s.monitor(2) == 1 && s.state.lanes[0].active == 3
     assert s.state.lanes[1].previous == 6 && s.state.focused == 2
     assert s.state.clients[1].target == test_screens()[1].display.frame
-    s.act("move-app EXAMPLE.2 1")?
+    assert (try s.act("move-app EXAMPLE.2 1")).is_err()
+    s.act("move-app example.2 1")?
     s.act("switch-target 1 --window 2")?
     assert s.state.focused == 2
     s.act("switch-target 1 --slot 1")?

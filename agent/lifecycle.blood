@@ -65,6 +65,7 @@ pub struct Agent {
     pub secure_at: u64 = 0
     pub secure_logged: bool = false
     pub update: str = "source-build"
+    pub stepped: bool = false
     pub sim_path: str = ""
     pub sim_time: u64 = 0
     pub ui_revision: u64 = 0

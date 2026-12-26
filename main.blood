@@ -53,15 +53,15 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
         return ""
     }
     if (Bridge.agent() != 0 && cmd.is_empty()) || cmd == "agent" {
-        start_agent("")?
+        start_agent()?
         return ""
     }
     if cmd == "key-plan" && args.len() == 1 {
         let doc = open_document(config_path()?)?
         return key_report(doc.config)?
     }
-    if cmd == "simulate" && args.len() == 2 {
-        start_agent(args[1])?
+    if cmd == "simulate" && (args.len() == 2 || (args.len() == 3 && args[2] == "--step")) {
+        start_simulation(args[1], args.len() == 3)?
         return ""
     }
     if cmd == "ctl" || cmd == "open" {

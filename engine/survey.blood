@@ -101,12 +101,19 @@ pub struct Transients {
     pub pending_tab: Option<Detach> = .None
     pub detached: Option<Window> = .None
     pub external: Option<Window> = .None
+    pub unmanaged: Rect = empty_rect()
     pub pointer_display: Option<u64> = .None
     // Until the next confirmed observation, a window left behind by a
     // switch is not reliable evidence of where the user entered a float.
     pub guarded: Option<Window> = .None
     pub focus_until: u64 = 0
     pub cycle: u64 = 0
+}
+
+priv fn settling_tab(mut s: Session, id: Window) -> bool {
+    let since = s.transient.handoff.get(id) ?? s.now
+    s.transient.handoff.insert(id, since)
+    s.now < since + 1000
 }
 
 priv fn pending_handoff(mut s: Session, sample: Sample, w: Reading) -> bool {
@@ -117,9 +124,7 @@ priv fn pending_handoff(mut s: Session, sample: Sample, w: Reading) -> bool {
         if !s.evidence.matches(c.slot, w.frame, 2) { continue }
         for old in sample.windows {
             if old.id == c.window && old.frame.near(w.frame, 2) {
-                let since = s.transient.handoff.get(w.id) ?? s.now
-                s.transient.handoff.insert(w.id, since)
-                return s.now < since + 1000
+                return settling_tab(mut s, w.id)
             }
         }
     }
@@ -128,6 +133,13 @@ priv fn pending_handoff(mut s: Session, sample: Sample, w: Reading) -> bool {
 
 priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
     let windows: Vec<Observed> = []
+    let floats: Vec<Rect> = []
+    for c in s.state.clients {
+        if c.window.app != sample.id || c.mode == .Tile || !s.state.visible(c) { continue }
+        if sample.windows.find_index({ item => item.id == c.window && !item.suspended() }) is .Some(i) {
+            floats.push(sample.windows[i].frame)
+        }
+    }
     for w in sample.windows {
         if w.layer != 0 || !w.frame.valid() || w.id.app != sample.id { continue }
         let existing = s.state.physical(w.id)
@@ -150,6 +162,9 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
         if existing.is_none() {
             if w.suspended() { continue }
             let center = screen_at(s.screens, w.frame.cx(), w.frame.cy())
+            // A connected display without an assigned workspace stays
+            // independent. Never pull those windows onto the main display.
+            if center is .Some(d) && s.state.lanes[d].active == 0 && policy.home == 0 { continue }
             if center.is_none() && !w.modal && !w.frame.visible_on(s.area(s.state.active())) {
                 // A newly relaunched app may reopen at a saved parking corner.
                 let corner = false
@@ -163,7 +178,12 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
             if s.transient.pending_tab is .Some(tab) && tab.source.app == w.id.app &&
                 s.transient.detached.is_none() && !w.dialog {
                 s.transient.detached = .Some(w.id)
+            } else if floats.find_index({ f => f.near(w.frame, 2) }).is_some() && settling_tab(mut s, w.id) {
+                // Native tab groups briefly list both the outgoing float and
+                // its incoming replacement in the exact same position.
+                continue
             } else if policy.home != 0 && pending_handoff(mut s, sample, w) { continue }
+            if policy.floating { floats.push(w.frame) }
         }
         windows.push(w.observed())
     }

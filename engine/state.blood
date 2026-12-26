@@ -69,6 +69,10 @@ pub struct Client {
     pub source: str = "active"
 }
 
+pub fn Client.focusable(c: Client) -> bool {
+    !c.suspended && (c.mode != .Scratch || c.scratch_shown)
+}
+
 pub fn Client.listed(c: Client) -> bool {
     !c.suspended && c.mode != .Scratch
 }
@@ -173,7 +177,7 @@ pub fn State.cycle_order(s: State, id: u64) -> Vec<u64> {
 
 pub fn State.remember_focus(mut s: State, id: u64, slot: u64) {
     let .Some(i) = s.index(slot) else { return }
-    if s.clients[i].desk != id || !s.clients[i].listed() { return }
+    if s.clients[i].desk != id || !s.clients[i].focusable() { return }
     if s.clients[i].mode == .Tile {
         s.desks[id].last = slot
         s.desks[id].last_float = 0
@@ -189,7 +193,7 @@ pub fn State.preferred(s: State, id: u64) -> u64 {
     if id == 0 || id >= s.desks.len() { return 0 }
     let floating = s.desks[id].last_float
     if floating != 0 && s.index(floating) is .Some(i) && s.clients[i].desk == id &&
-       s.clients[i].listed() && s.clients[i].mode != .Tile { return floating }
+       s.clients[i].focusable() && s.clients[i].mode != .Tile { return floating }
     let candidate = s.desks[id].last
     if s.index(candidate) is .Some(i) && s.clients[i].desk == id && s.clients[i].listed() {
         return candidate

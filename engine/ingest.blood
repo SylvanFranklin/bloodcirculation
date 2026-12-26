@@ -46,7 +46,29 @@ priv fn initial_desk(s: Session, w: Reading) -> u64 {
     1
 }
 
-priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: Option<PlacementMemory>) fails { Problem } {
+// A key can select an empty desk while macOS keeps a window on a different
+// monitor focused. Freeze that choice for the entire arrival batch. A fresh
+// focus report restricts adoption to the arriving application.
+priv fn empty_destination(mut s: Session, scan: Survey) -> u64 {
+    if !s.state.empty_choice && !s.state.directed_empty { return 0 }
+    let id = s.state.active()
+    if id == 0 || s.state.visit != id || s.state.occupied(id) { return 0 }
+    if scan.focused is .Some(w) && scan.focused != s.transient.external {
+        if s.state.physical(w).is_some() {
+            s.state.empty_choice = false
+            s.state.directed_empty = false
+            return 0
+        }
+        let .Some(i) = scan.sample(w.app) else { return 0 }
+        let .Some(r) = scan.reading(w) else { return 0 }
+        if r.suspended() || r.layer != 0 ||
+            s.config.disposition(scan.apps[i].bundle, r.title, r.resizable && !r.dialog).ignored { return 0 }
+    }
+    id
+}
+
+priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64,
+                   memory: Option<PlacementMemory>, empty: u64) fails { Problem } {
     let rule = s.config.disposition(app.bundle, w.title, w.resizable && !w.dialog)
     let id = initial_desk(s, w)
     let used = for old in s.state.clients {
@@ -55,6 +77,7 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
     let routed = rule.home != 0 && (rule.every || !used)
     let launched = s.launch_id != 0 && s.now <= s.launch_at + 10000 &&
                    std.text.eq_ignore_ascii_case(s.launch_bundle, app.bundle)
+    let adopted = false
     let recalled = false
     let floating = w.frame
     let mode: Residence = if rule.pinned { .Pin } else if rule.floating { .Float } else { .Tile }
@@ -68,6 +91,10 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
     else if rule.home == 0 && memory is .Some(old) {
         let prior = s.resolve(old.workspace.id, s.monitor(id))
         if s.state.desks[prior].enabled { id = prior }
+    }
+    else if empty != 0 && screen_at(s.screens, w.frame.cx(), w.frame.cy()).is_some() {
+        id = empty
+        adopted = true
     }
     s.require_desk(id)?
     if memory is .Some(old) && old.workspace.id == canonical(id) {
@@ -91,6 +118,7 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64, memory: O
                      floating: if mode == .Tile { empty_rect() } else { floating }, opened: s.now }
     s.state.clients.push(c)
     if mode == .Tile { s.state.number_tile(s.state.clients.len() - 1) }
+    if adopted { s.choose(slot, false) }
     if follow || (launched && s.state.shown(id)) { s.show(id, slot, if follow { .Command } else { .Pointer })? }
     s.touch()
 }
@@ -175,7 +203,16 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     // different window is being raised. Reconsider it after the hold ends.
     if !lost && s.now < s.transient.focus_until && s.state.focused != 0 &&
         s.state.window(s.state.focused) != current { return }
+    // A batch departure replaces the old focus guard. An unrelated
+    // frontmost application may still be focused on its hidden workspace.
+    let revisit = !had_focus && !s.state.empty_choice && !s.state.directed_empty &&
+        current is .Some(observed) && scan.frontmost == .Some(observed.app) &&
+        ((s.transient.guarded is .Some(left) && observed.app != left.app) ||
+         (s.transient.guarded.is_none() && s.state.visit == 0 && s.transient.cycle > 1))
     s.transient.external = current
+    s.transient.unmanaged = empty_rect()
+    if current is .Some(key) && s.state.physical(key).is_none() && scan.reading(key) is .Some(item) &&
+        !item.suspended() && item.frame.valid() { s.transient.unmanaged = item.frame }
     if current != s.transient.guarded || s.now >= s.transient.focus_until { s.transient.guarded = .None }
     if lost {
         let next = s.state.preferred(s.state.active())
@@ -185,8 +222,12 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     let .Some(win) = current else { return }
     let .Some(i) = s.state.physical(win) else { return }
     let slot = s.state.clients[i].slot
-    if s.state.clients[i].suspended || s.now < s.transient.focus_until { return }
+    if s.state.clients[i].suspended || (!revisit && s.now < s.transient.focus_until) { return }
     if s.state.visible(s.state.clients[i]) {
+        if s.state.focused == slot && s.state.visit == 0 && s.transient.cycle > 1 &&
+            s.state.clients[i].mode == .Tile {
+            s.state.record_visit(s.state.clients[i].desk)
+        }
         if s.state.focused != slot && (previous != current || s.state.focused == 0 && !s.state.cycle_order(s.state.active()).is_empty()) {
             let first_focus = s.transient.cycle == 1 && !had_focus
             s.state.focus(slot)
@@ -199,7 +240,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
         }
         return
     }
-    if topology || lost || previous == current || previous.is_none() && s.transient.cycle == 1 ||
+    if topology || lost || (!revisit && previous == current) || previous.is_none() && s.transient.cycle == 1 ||
         s.state.clients[i].mode == .Scratch || s.state.clients[i].exempt { return }
     if previous is .Some(old) && old.app == win.app {
         let last = scan.reading(old)
@@ -239,11 +280,14 @@ pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Pro
     let had_focus = s.state.focused != 0
     removed(mut s, obs, events)
     let memory = s.recall(scan, events)
+    let empty = empty_destination(mut s, scan)
+    let restrict = scan.focused != s.transient.external
     for event in events {
         if event is .WindowInserted { slot, window } {
             let .Some(i) = scan.sample(window.app) else { fail problem("missing window sample") }
             let .Some(j) = scan.apps[i].windows.find_index({ w => w.id == window }) else { fail problem("missing reading") }
-            new_client(mut s, scan.apps[i], scan.apps[i].windows[j], slot, memory.get_cloned(window))?
+            let choice = if restrict && scan.focused is .Some(w) && w.app != window.app { 0 } else { empty }
+            new_client(mut s, scan.apps[i], scan.apps[i].windows[j], slot, memory.get_cloned(window), choice)?
             let _ = s.transient.handoff.remove(window)
         }
     }

@@ -46,9 +46,16 @@ pub fn Agent.publish(mut a: Agent) needs { Bridge, Files } {
 
 pub fn Agent.tick(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
     let now = a.st.session.now
+    // Differential fixtures advance by commands, independently of the
+    // host clock. Background polling stays enabled for normal simulation.
+    let idle = a.stepped && a.st.session.transient.cycle != 0
+    if idle && !a.restoring {
+        a.next_check = now + 750
+        a.next_survey = a.next_check
+    }
     if now >= a.next_check { a.check_system()? }
     if a.restoring { a.restore_step() }
-    else if a.automatic && now >= a.next_survey { a.cycle(false)? }
+    else if a.automatic && !idle && now >= a.next_survey { a.cycle(false)? }
     a.publish()
 }
 
@@ -94,12 +101,13 @@ priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Proble
     }
 }
 
-pub fn serve(dir: str, path: str, fixture: str) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+pub fn serve(dir: str, path: str, fixture: str, stepped: bool) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
     secure_support(dir)?
     if Bridge.listen(dir) != 0 { fail problem("agent already running or control socket unavailable under $dir") }
     defer Bridge.stop()
     Bridge.signals()
     let a = boot(dir, path, fixture)?
+    a.stepped = stepped && !a.st.backend.live
     while !a.finished {
         a.st.session.now = Files.millis(0)
         if (try a.tick()).is_err() {
@@ -122,8 +130,8 @@ pub fn worker() -> i32 {
     provide { std.sys.Host, Files, Bridge } {
         let outcome = try {
             let simulation = native("simulation", "")?
-            if simulation.is_empty() { serve(support()?, config_path()?, "")? }
-            else { start_agent(simulation)? }
+            if simulation.is_empty() { serve(support()?, config_path()?, "", false)? }
+            else { start_simulation(simulation, false)? }
         }
         if outcome is .Err(e) {
             std.sys.Stdio.eprintln(e.message)
@@ -134,17 +142,18 @@ pub fn worker() -> i32 {
     }
 }
 
-pub fn start_agent(sim: str) needs { std.sys.Env, std.sys.Fs, Bridge, Files } fails { Problem } {
-    if sim.is_empty() {
-        let rc = Bridge.run("")
-        if rc < 0 { fail problem("AppKit adapter unavailable. Build the app with make.") }
-        if rc > 0 { fail problem("agent stopped with an error") }
-        return
-    }
+pub fn start_agent() needs { Bridge } fails { Problem } {
+    let rc = Bridge.run("")
+    if rc < 0 { fail problem("AppKit adapter unavailable. Build the app with make.") }
+    if rc > 0 { fail problem("agent stopped with an error") }
+}
+
+pub fn start_simulation(sim: str, stepped: bool) needs { std.sys.Env, std.sys.Fs, Bridge, Files } fails { Problem } {
+    if sim.is_empty() { fail usage("expected a simulated desktop file") }
     // Separate simulation and live ledgers even when the user has a normal
     // installation. An explicit support override is useful in integration tests.
     let dir = support()?
     if std.sys.Env.var("BLOODCIRCULATION_APPLICATION_SUPPORT").is_none() { dir = "$dir/Simulation" }
     let path = std.sys.Env.var("BLOODCIRCULATION_CONFIG") ?? "$dir/config.toml"
-    serve(dir, path, sim)?
+    serve(dir, path, sim, stepped)?
 }

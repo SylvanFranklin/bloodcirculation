@@ -67,7 +67,10 @@ pub fn Station.focus(mut st: Station) needs { Bridge } fails { Problem } {
     if request.warp != "off" && !st.backend.scan.mouse_down {
         st.session.transient.pointer_display = .Some(d)
     }
-    if request.id.is_some() { st.session.transient.external = request.id }
+    if request.id.is_some() {
+        st.session.transient.external = request.id
+        st.session.transient.unmanaged = empty_rect()
+    }
 }
 
 pub struct Checkpoint {

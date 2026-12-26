@@ -200,6 +200,7 @@ pub fn Session.interact(mut s: Session, g: Gesture) fails { Problem } {
         if g.action == "move" { s.relocate(slot, g.desk, true)? }
         else if g.action == "float" || g.action == "pin" { s.float_window(slot, g.action == "pin")? }
         else if g.action == "fullscreen" && s.state.clients[i].mode == .Tile {
+            s.state.remember_focus(id, slot)
             s.state.desks[id].fullscreen = !s.state.desks[id].fullscreen
             s.state.desks[id].last_tile = slot
             s.raise_slot = slot

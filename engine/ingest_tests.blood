@@ -52,6 +52,7 @@ test "an initial dialog routes without consuming the first tile, tabs preserve t
     let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='route'\nworkspace=2")?
     let s = new_session(move cfg, scan.screens, 0)?
     scan.apps[0].windows[0].dialog = true
+    scan.apps[0].windows[0].frame = rect(140, 240, 450, 310)
     scan.apps[0].windows.push(mock_read(11, 103))
     scan.apps[0].windows.push(mock_read(11, 104))
     let _ = s.ingest(scan)?
@@ -216,4 +217,65 @@ test "a focus report that outlasts the activation hold wins on the following sur
     s.now = 500
     let _ = s.ingest(scan)?
     assert s.state.focused == 1
+}
+
+test "coincident floating tabs wait for a real handoff or a bounded timeout" {
+    let scan = desktop()
+    let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='float'")?
+    let s = new_session(move cfg, scan.screens, 100)?
+    scan.apps[0].windows.push(mock_read(11, 103))
+    let _ = s.ingest(scan)?
+    assert s.state.float_order(1) == [1]
+    assert s.transient.handoff.contains(mock_window(11, 103))
+    s.now = 1099
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2
+    s.now = 1100
+    let _ = s.ingest(scan)?
+    assert s.state.float_order(1).len() == 2 && s.transient.handoff.len() == 0
+    s.state.validate()?
+}
+
+test "a focused window on an unassigned display never becomes a tile on the main display" {
+    let scan = desktop()
+    let upper = rect(0, -950, 1440, 950)
+    scan.screens.push(Screen { display: Display { id: "upper", name: "Projector", frame: upper, is_main: false }, bounds: upper })
+    scan.apps[0].windows[0].frame = rect(10, -790, 630, 500)
+    let s = new_session(Config {}, scan.screens, 0)?
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 1 && s.state.clients[0].window == mock_window(12, 102)
+    assert s.state.focused == 0 && s.state.lanes[2].active == 0
+    let target = s.direction(1, 0, "down", true)
+    assert s.state.window(target.slot) == .Some(mock_window(12, 102))
+}
+
+test "a chosen empty desk adopts a batch across displays while explicit routes win" {
+    let cfg = parse_config("version=1\n[[rules]]\nbundle_id='org.Routed'\naction='route'\nworkspace=3")?
+    let scan = desktop()
+    let s = new_session(move cfg, scan.screens, 0)?
+    let _ = s.ingest(scan)?
+    s.act("switch 6")?
+    assert s.state.empty_choice
+    scan.apps.push(Sample { id: mock_window(13, 103).app, bundle: "org.New",
+                           windows: [mock_read(13, 103), mock_read(13, 104)] })
+    scan.apps.push(Sample { id: mock_window(14, 105).app, bundle: "org.Routed", windows: [mock_read(14, 105)] })
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(6) == [3, 4] && s.state.tiles(3) == [5]
+    assert s.state.focused == 4 && !s.state.empty_choice
+    s.state.validate()?
+}
+
+test "new focus on a chosen empty desk limits adoption to the focused app" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 0)?
+    let _ = s.ingest(scan)?
+    s.act("switch 6")?
+    scan.apps[1].windows.push(mock_read(12, 103))
+    scan.apps[0].windows.push(mock_read(11, 104))
+    scan.focused = .Some(mock_window(12, 103))
+    scan.frontmost = .Some(scan.apps[1].id)
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(6).len() == 1 && s.state.tiles(1).len() == 3
+    assert s.state.window(s.state.focused) == scan.focused
+    s.state.validate()?
 }
