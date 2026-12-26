@@ -21,7 +21,7 @@ native: $(NATIVE)
 $(CLI): $(BLOOD_SRC) Makefile
 	@mkdir -p $(BUILD)
 	$(BLOOD) build --release -o $(CLI)
-	@nm -gm $(CLI) | grep -q ' external _bc_worker$$' || (echo 'Missing worker export' >&2; exit 1)
+	@nm -gm $(CLI) | grep -q ') external _bc_worker$$' || (echo 'Missing worker export' >&2; exit 1)
 
 $(BUILD)/objects/%.o: native/%.m $(wildcard native/*.h) platform/driver.h Makefile
 	@mkdir -p $(BUILD)/objects

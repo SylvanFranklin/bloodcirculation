@@ -43,6 +43,7 @@ pub fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.
         return command(args)?
     }
     match cmd {
+        "bench" => return bench(args)?
         "doctor" => return doctor(args)?
         "displays" | "snapshot" | "watch" | "watch-window" | "run" | "retile" | "hud" => return live_cli(args)?
         _ => ()

@@ -6,6 +6,7 @@ pub extern service Files {
     fn secure(path: [u8], created: i32) -> i32 = "bc_private"
     fn unlink(path: [u8]) -> i32 = "bc_unlink"
     fn append(path: [u8], data: [u8], limit: u64) -> i32 = "bc_append"
+    fn nanos() -> u64 = "bc_nanos"
     fn millis(wall: i32) -> u64 = "bc_millis"
 }
 

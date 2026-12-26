@@ -32,7 +32,8 @@ static BOOL reached(BCDict motion, CGRect observed, NSArray *screens) {
     if ([motion[@"operation"] isEqualToString:@"park"]) {
         for (BCDict s in screens) {
             CGRect overlap = CGRectIntersection(observed,BCRect(s[@"bounds"]));
-            if (!CGRectIsNull(overlap) && overlap.size.width > 1 && overlap.size.height > 0) return NO;
+            if (!CGRectIsNull(overlap) && overlap.size.height > 0 &&
+                (overlap.size.width > 1 || (overlap.size.width > 0 && observed.size.width <= 1))) return NO;
         }
         return YES;
     }

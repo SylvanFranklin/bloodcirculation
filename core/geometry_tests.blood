@@ -20,3 +20,12 @@ test "parking stays outside the swept area on staggered screens" {
     for s in d { assert !target.visible_on(s) }
     assert parking_frame(main, [], [main], w) == rect(1439, 899, 900, 740)
 }
+
+test "a narrow tile is distinct from a parked window's remaining strip" {
+    let screen = rect(0, 0, 1000, 800)
+    assert rect(999, 440, 1, 23).visible_on(screen)
+    assert !rect(999, 440, 400, 300).visible_on(screen)
+    assert !rect(1000, 440, 1, 23).visible_on(screen)
+    let tiny = parking_frame(screen, [screen], [screen], rect(99, 99, 1, 1))
+    assert !tiny.visible_on(screen)
+}

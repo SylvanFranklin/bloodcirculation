@@ -141,3 +141,7 @@ int32_t bc_append(const uint8_t *name, size_t n, const uint8_t *line, size_t len
 uint64_t bc_millis(int32_t wall) {
     return clock_gettime_nsec_np(wall ? CLOCK_REALTIME : CLOCK_MONOTONIC) / 1000000;
 }
+
+uint64_t bc_nanos(void) {
+    return clock_gettime_nsec_np(CLOCK_MONOTONIC);
+}

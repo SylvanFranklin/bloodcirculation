@@ -34,6 +34,7 @@ Live Agent Control:
 
 Diagnostics & Testing:
   doctor [hours]             Summarize the arrangement journal
+  bench                      Time 256 simulated windows across two displays
   key-plan                   Inspect physical key translations without registering them
   simulate <desktop.json>    Run a sandbox desktop through the control socket
   --playground [pane]        Open read-only previews with sample windows
@@ -55,6 +56,7 @@ The default source is Spaceman's Application Support directory, then ~/.config/s
 Use --dry-run to validate and report counts without writing."##
         "agent" => "Start the menu bar agent. Use bloodcirculation ctl quit to restore windows and exit."
         "simulate" => "Usage: bloodcirculation simulate <desktop.json>"
+        "bench" => "Time the two-display steady-state benchmark. No real windows are observed or changed."
         "key-plan" => "List translated key codes and modifier masks without registering any shortcuts."
         "--playground" | "--render" => "Preview settings, switcher, overlay, hud and hud-layouts with sample data."
         "replay" => r##"Replay a recorded observation fixture through the reconciler.

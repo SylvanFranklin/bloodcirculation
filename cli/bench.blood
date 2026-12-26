@@ -1,0 +1,79 @@
+namespace bloodcirculation
+
+// Same input, warmup, batch size and sample count as the Spaceman 0.3.11
+// dual-display steady-state benchmark. Refresh positions from a separate
+// simulated server on every pass, including the passes without any writes.
+@derive(std.Json)
+pub struct CycleTiming {
+    pub windows: u64
+    pub snapshots: u64
+    pub presentations: u64
+    pub warmup_writes: u64
+    pub measured_writes: u64
+    pub median_ns: u64
+    pub batch_means_ns: Vec<u64>
+}
+
+priv fn fixture_256() -> Survey {
+    let left = rect(0, 0, 1000, 800)
+    let right = rect(1000, 0, 1000, 800)
+    let a = Display { id: "main-id", name: "Main", frame: left, is_main: true }
+    let b = Display { id: "secondary-id", name: "Secondary", frame: right, is_main: false }
+    let app = App { pid: 1, launched_at: 1 }
+    let sample = Sample { id: app, bundle: "com.example.Benchmark" }
+    for id in 1..=256 {
+        let w = Window { app, window_id: id.to_u32() }
+        let frame = rect(if id <= 128 { 50 } else { 1050 }, 20, 400, 300)
+        sample.windows.push(Reading { id: w, frame })
+    }
+    Survey { apps: [sample], screens: [Screen { display: a, bounds: left }, Screen { display: b, bounds: right }] }
+}
+
+priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>) needs { Bridge, Files } fails { Problem } {
+    let scan = input.clone()
+    for app in mut scan.apps {
+        for w in mut app.windows {
+            w.frame = server.get(w.id) ?? empty_rect()
+            if screen_at(scan.screens, w.frame.cx(), w.frame.cy()).is_none() { fail problem("benchmark lost a window") }
+        }
+    }
+    st.backend.scan = move scan
+    st.backend.refresh(false)?
+    st.session.now += 1
+    let writes = st.backend.writes
+    let _ = st.observe()?
+    st.present(false)?
+    st.focus()?
+    if writes != st.backend.writes {
+        for app in st.backend.scan.apps { for w in app.windows { server.insert(w.id, w.frame) } }
+    }
+    st.session.dirty = false
+}
+
+pub fn bench(args: Vec<str>) -> str needs { Bridge, Files } fails { Problem } {
+    if args.len() != 1 { fail usage(help_text("bench")?) }
+    let input = fixture_256()
+    let server: Map<Window, Rect> = Map.new()
+    for app in input.apps { for w in app.windows { server.insert(w.id, w.frame) } }
+    let session = new_session(Config {}, input.screens, 1000)?
+    let st = Station { session, backend: Desktop {}, dir: "", ledger: Ledger { path: "" } }
+    for _ in 0..10 { iteration(mut st, input, mut server)? }
+    let warmup_writes = st.backend.writes
+    let times: Vec<u64> = []
+    for _ in 0..9 {
+        let start = Files.nanos()
+        for _ in 0..100 { iteration(mut st, input, mut server)? }
+        times.push((Files.nanos() - start) / 100)
+    }
+    st.session.state.validate()?
+    if st.session.state.clients.len() != 256 || st.backend.surveys != 910 || st.produced != 910 ||
+        warmup_writes == 0 || warmup_writes != st.backend.writes || st.failures != 0 {
+        fail problem("benchmark did not converge. windows=${st.session.state.clients.len()}, snapshots=${st.backend.surveys}, passes=${st.produced}, writes=$warmup_writes to ${st.backend.writes}, failures=${st.failures} median=${times[4]}")
+    }
+    times.sort()
+    std.json.encode_pretty(CycleTiming {
+        windows: st.session.state.clients.len(), snapshots: st.backend.surveys, presentations: st.produced,
+        warmup_writes, measured_writes: st.backend.writes - warmup_writes,
+        median_ns: times[4], batch_means_ns: times
+    })
+}

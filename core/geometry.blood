@@ -46,7 +46,9 @@ pub fn Rect.overlap(r: Rect, area: Rect) -> (i64, i64) {
 
 pub fn Rect.visible_on(r: Rect, area: Rect) -> bool {
     let (w, h) = r.overlap(area)
-    w > 1 && h > 0
+    // A one-point strip of a large frame is the parking sentinel. A
+    // complete one-point tile is still visible in a dense split tree.
+    (w > 1 || (w == 1 && r.width == 1)) && h > 0
 }
 
 pub fn Rect.centered(r: Rect, w: i64, h: i64) -> Rect {
