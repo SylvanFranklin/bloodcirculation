@@ -101,6 +101,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     let now = a.st.session.now
     a.next_survey = now + 2000
     if !a.automatic { return }
+    if !interactive && now < a.slide_until { a.next_survey = a.slide_until; return }
     let before = a.should_pause()
     a.st.backend.refresh(!interactive)?
     if a.st.backend.scan.sleeping || a.st.backend.scan.overview {

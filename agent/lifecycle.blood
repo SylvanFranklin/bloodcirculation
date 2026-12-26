@@ -58,6 +58,7 @@ pub struct Agent {
     pub last_error: Option<str> = .None
     pub config_time: u64 = 0
     pub next_survey: u64 = 0
+    pub slide_until: u64 = 0
     pub next_check: u64 = 0
     pub next_restore: u64 = 0
     pub remember_at: u64 = 0
@@ -146,6 +147,7 @@ pub fn Agent.disable(mut a: Agent) needs { Bridge } {
     a.mode_changed = true
     if a.st.backend.live { let _ = try native("disable", "") }
     a.hotkeys = false
+    a.slide_until = 0
     a.st.session.transient.pending_tab = .None
     a.st.stable = .None
     a.st.session.launch_id = 0

@@ -49,3 +49,24 @@ test "portrait top and bottom docking, arming, corner precedence and swipe clipp
     s.interact(g)?
     assert s.state.active() == 2
 }
+
+test "swipe marker follows the occupied order and reverses without accumulating steps" {
+    let s = new_session(Config {}, test_screens(), 2000)?
+    example_add(mut s, 1, 2, .Tile)
+    example_add(mut s, 2, 4, .Tile)
+    s.config.labs.insert("swipe_scrub", true)
+    let g = Gesture { kind: "swipe", x: 420, y: 440, amount: 3750, generation: 9 }
+    let p = s.swipe_position(g)
+    assert p.desk == 2 && p.origin == 2 && p.toward == 4 && p.fraction == 2500 && p.generation == 9
+    g.amount = 4500
+    s.interact(g)?
+    assert s.state.active() == 4
+    g.amount = -1800
+    let q = s.swipe_position(g)
+    assert q.desk == 2 && q.origin == 4 && q.toward == 2 && q.fraction == 6000
+    g.amount = 0
+    s.interact(g)?
+    assert s.state.active() == 4
+    s.config.settings.trackpad_swipe = false
+    assert s.swipe(g) == 0
+}

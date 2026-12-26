@@ -9,6 +9,12 @@ pub fn Agent.system_event(mut a: Agent, line: str) needs { Files, Bridge } fails
                 a.warn("Hotkeys unavailable")
             }
         }
+        "tap-failed" => a.warn("Pointer input unavailable. Check macOS Accessibility permission.")
+        "slide" => {
+            a.slide_until = a.st.session.now + 1500
+            a.next_survey = a.slide_until
+            a.st.stable = .None
+        }
         "tap-timeout" => a.journal.line("event_tap_disabled", ",\"reason\":\"timeout\"")
         "tap-input" => a.journal.line("event_tap_disabled", ",\"reason\":\"user_input\"")
         "secure-blocked" => a.journal.line("secure_input", ",\"state\":\"blocked\"")

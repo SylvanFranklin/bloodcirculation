@@ -37,6 +37,7 @@ void BCToggleTiling(void);
 NSView *BCSettingsView(NSString *pane);
 NSView *BCSwitcherView(void);
 NSView *BCOverlayView(NSNumber *slot);
+void BCMoveMarker(NSView *view, BCDict position);
 NSView *BCHUDView(NSNumber *display, NSNumber *target);
 void BCUpdatePanels(void);
 void BCUpdateSwitcher(void);

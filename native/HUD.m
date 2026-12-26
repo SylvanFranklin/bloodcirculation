@@ -46,17 +46,22 @@ void BCDrawMiniTiles(NSArray *tiles, NSNumber *selected) {
 @property NSArray *items;
 @property NSArray *icons;
 @property NSNumber *highlight;
+@property NSRect marker;
 @end
 @implementation BCHUD
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
 - (void)drawRect:(NSRect)dirty {
     (void)dirty;
     background(self.bounds,22);
+    if (!NSIsEmptyRect(self.marker)) {
+        BCFill(self.marker,15,[red() colorWithAlphaComponent:.22]);
+        BCOutline(NSInsetRect(self.marker,.5,.5),15,1,[red() colorWithAlphaComponent:.7]);
+    }
     for (BCDict item in self.items) {
         BCDict c = item[@"card"];
         NSRect r = [item[@"rect"] rectValue];
         BOOL on = [c[@"id"] isEqual:self.highlight];
-        if (on) {
+        if (on && NSIsEmptyRect(self.marker)) {
             BCFill(r,15,[red() colorWithAlphaComponent:.22]);
             BCOutline(NSInsetRect(r,.5,.5),15,1,[red() colorWithAlphaComponent:.7]);
         }
@@ -141,6 +146,26 @@ NSView *BCHUDView(NSNumber *display, NSNumber *target) {
     }
     hud.items = items; hud.icons = icons; hud.highlight = target;
     return hud;
+}
+
+void BCMoveMarker(NSView *view, BCDict position) {
+    if (![view isKindOfClass:BCHUD.class]) return;
+    BCHUD *hud = (BCHUD *)view;
+    hud.highlight = position[@"desk"];
+    hud.marker = NSZeroRect;
+    if (!NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) {
+        NSRect from = NSZeroRect, to = NSZeroRect;
+        for (BCDict item in hud.items) {
+            if ([item[@"card"][@"id"] isEqual:position[@"origin"]]) from = [item[@"rect"] rectValue];
+            if ([item[@"card"][@"id"] isEqual:position[@"toward"]]) to = [item[@"rect"] rectValue];
+        }
+        if (!NSIsEmptyRect(from) && !NSIsEmptyRect(to)) {
+            CGFloat t = [position[@"fraction"] doubleValue] / 10000;
+            hud.marker = NSMakeRect(NSMinX(from) + (NSMinX(to)-NSMinX(from))*t, NSMinY(from),
+                                    NSWidth(from) + (NSWidth(to)-NSWidth(from))*t, NSHeight(from));
+        }
+    }
+    hud.needsDisplay = YES;
 }
 
 @interface BCWindowMenu : BCFlipped

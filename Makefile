@@ -34,7 +34,7 @@ check:
 	$(BLOOD) check
 	$(BLOOD) lint
 
-smoke: app key-test
+smoke: app key-test trackpad-test
 	python3 tools/actions.py
 	python3 tools/agent_test.py
 	python3 tools/agent_test.py --appkit --bundle
@@ -55,7 +55,7 @@ archive: app
 	ditto -c -k --keepParent --sequesterRsrc $(APP) $(BUILD)/bloodcirculation.zip
 
 clean:
-	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/scenes
+	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/scenes $(BUILD)/trackpad $(BUILD)/keys $(BUILD)/survey $(BUILD)/frames
 
 .PHONY: frame-test
 frame-test: $(NATIVE)
@@ -72,3 +72,8 @@ key-test:
 	@mkdir -p $(BUILD)
 	clang $(FLAGS) tools/keys.m -Wl,-dead_strip $(LIBS) -o build/keys
 	build/keys
+
+.PHONY: trackpad-test
+trackpad-test: $(BUILD)/objects/Trackpad.o
+	@clang $(FLAGS) tools/trackpad.m $< -o build/trackpad
+	@build/trackpad

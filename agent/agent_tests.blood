@@ -57,3 +57,23 @@ test "presentation filters live metadata and pointer cancellation restores adjus
         a.st.session.state.validate()?
     }
 }
+
+test "Space slides postpone background observation but keep scrub previews responsive" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-slide")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        let a = Agent { st, config_path: "$dir/config.toml", journal: Journal { path: "$dir/journal.jsonl" }, automatic: true }
+        let n = a.st.backend.surveys
+        a.system_event("slide")?
+        a.st.session.now += 1499
+        a.cycle(false)?
+        assert a.st.backend.surveys == n && a.next_survey == a.st.session.now + 1
+        a.gesture(Gesture { kind: "preview", slot: 1, x: 640, y: 52 })?
+        assert !a.previewing
+        a.st.session.now += 1
+        a.cycle(false)?
+        assert a.st.backend.surveys == n + 1
+    }
+}

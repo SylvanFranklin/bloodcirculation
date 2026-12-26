@@ -12,6 +12,7 @@ pub struct Gesture {
     pub x: i64 = 0
     pub y: i64 = 0
     pub amount: i64 = 0
+    pub generation: u64 = 0
     pub frame: Rect = empty_rect()
     pub path: Rect = empty_rect()
 }
@@ -116,22 +117,44 @@ pub fn Session.preview(s: Session, g: Gesture) -> State fails { Problem } {
     clone.state
 }
 
-// Resolve a bounded trackpad displacement in ten-thousandths of its width.
-// Positive means next after applying the user's live natural-scrolling choice.
-pub fn Session.swipe(s: Session, g: Gesture) -> u64 {
-    if !s.config.settings.trackpad_swipe { return 0 }
-    let .Some(display) = screen_at(s.screens, g.x, g.y) else { return 0 }
+@derive(std.Json)
+pub struct SwipePosition {
+    pub desk: u64 = 0
+    pub origin: u64 = 0
+    pub toward: u64 = 0
+    pub fraction: i64 = 0
+    pub generation: u64 = 0
+}
+
+// Resolve travel in ten-thousandths of the trackpad width. The destination
+// and marker share the same ordered list, including the visible empty desk.
+pub fn Session.swipe_position(s: Session, g: Gesture) -> SwipePosition {
+    let p = SwipePosition { generation: g.generation }
+    if !s.config.settings.trackpad_swipe { return p }
+    let .Some(display) = screen_at(s.screens, g.x, g.y) else { return p }
     let active = s.state.lanes[display].active
     let available = s.ordered(display, true)
-    if available.is_empty() { return 0 }
-    let .Some(i) = available.find_index({ n => n == active }) else { return 0 }
+    let .Some(i) = available.find_index({ n => n == active }) else { return p }
     let threshold = s.config.settings.trackpad_swipe_threshold * 100
     let distance = std.num.clamp(g.amount, -10000, 10000)
-    let steps = if s.config.lab("swipe_scrub") { (distance.abs() + threshold) / (2 * threshold) }
-                else if distance.abs() >= threshold { 1 } else { 0 }
-    let n = i.to_i64() + (if distance < 0 { -steps } else { steps })
-    available[std.num.clamp(n, 0, available.len().to_i64() - 1).to_u64()]
+    let dir = if distance < 0 { -1 } else { 1 }
+    let last = available.len().to_i64() - 1
+    if !s.config.lab("swipe_scrub") {
+        let step = if distance.abs() >= threshold { dir } else { 0 }
+        p.desk = available[std.num.clamp(i.to_i64() + step, 0, last).to_u64()]
+        return p
+    }
+    let width = threshold * 2
+    let index = i.to_i64() + dir * (distance.abs() / width)
+    p.origin = available[std.num.clamp(index, 0, last).to_u64()]
+    p.toward = available[std.num.clamp(index + dir, 0, last).to_u64()]
+    let rest = distance.abs() % width
+    p.fraction = rest * 10000 / width
+    p.desk = if rest < threshold { p.origin } else { p.toward }
+    p
 }
+
+pub fn Session.swipe(s: Session, g: Gesture) -> u64 { s.swipe_position(g).desk }
 
 pub fn Session.interact(mut s: Session, g: Gesture) fails { Problem } {
     if g.kind == "drop" || g.kind == "size" { s.drag(g)?; return }

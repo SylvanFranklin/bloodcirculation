@@ -1,4 +1,5 @@
 #import "Circulation.h"
+#import "Trackpad.h"
 #import <unistd.h>
 
 // The event tap retains only pointer position and modifier state. Text and
@@ -8,16 +9,17 @@ static CFRunLoopSourceRef source;
 static BCDict model, settings, features;
 static NSDictionary<NSNumber *,BCDict> *visible;
 static BOOL releaseTab, overlay, tracked, moving, skipDrag;
-static NSTimeInterval lastKey, lastPreview, lastMove, suppressUntil;
+static NSTimeInterval lastKey, lastPreview, lastMove;
 static NSUInteger hoverTicket, overlayTicket;
 static CGPoint down, lastPoint;
 static CGRect starting, path;
 static NSNumber *dragged;
 static unsigned pointerMask;
-static NSInteger swipeState;
-static CGPoint swipeAnchor, swipePointer;
-static double distance, natural;
-static NSTimeInterval lastTouch;
+static BCTrackpad pad;
+static NSSet *touchIDs;
+static CGPoint swipePointer;
+static double natural;
+static unsigned long long generation;
 
 static NSTimeInterval now(void) { return NSProcessInfo.processInfo.systemUptime; }
 static BOOL lab(NSString *key) { return [features[key] boolValue]; }
@@ -155,57 +157,70 @@ static void mouseDrag(CGPoint p, BOOL end) {
     if (end) { cancelDrag(); BCWake(); }
 }
 
-static void sendSwipe(BOOL preview) {
-    gesture(@{@"kind":preview ? @"scrub" : @"swipe", @"x":@(llround(swipePointer.x)),
-              @"y":@(llround(swipePointer.y)),@"amount":@(llround(distance * 10000.0))},preview);
+static void resetSwipe(void) {
+    if (pad.phase == BCScrubbing) BCScrub(nil);
+    pad = (BCTrackpad){0};
+    touchIDs = nil;
 }
 
-static void finishSwipe(BOOL cancelled) {
-    if (swipeState == 2 && lab(@"swipe_scrub")) {
-        if (!cancelled) sendSwipe(NO);
-        BCScrub(nil);
-    }
-    if (swipeState >= 2 && [settings[@"trackpad_swipe_suppress_scroll"] boolValue]) suppressUntil = now() + .45;
-    swipeState = 0;
+static void pressPointer(void) {
+    if (pad.phase == BCScrubbing) BCScrub(nil);
+    BCButtonDown(&pad);
+}
+
+BOOL BCActiveScrub(NSNumber *serial) {
+    return pad.phase == BCScrubbing && serial.unsignedLongLongValue == generation;
 }
 
 static void touchFrame(CGEventRef event) {
-    if (![settings[@"trackpad_swipe"] boolValue]) return;
     NSEvent *e = [NSEvent eventWithCGEvent:event];
     if (!e || e.type != NSEventTypeGesture) return;
     NSSet<NSTouch *> *contacts = [e touchesMatchingPhase:NSTouchPhaseTouching inView:nil];
-    NSInteger fingers = [settings[@"trackpad_swipe_fingers"] integerValue];
-    if (tracked || NSEvent.pressedMouseButtons || BCSwitchActive() || now()-lastTouch > .35) {
-        finishSwipe(YES);
-        if (tracked || NSEvent.pressedMouseButtons || BCSwitchActive()) return;
-    }
-    lastTouch = now();
-    if (!contacts.count) { finishSwipe(NO); return; }
-    if ((NSInteger)contacts.count > fingers) { finishSwipe(YES); swipeState = -1; return; }
-    if (swipeState < 0 || (NSInteger)contacts.count != fingers) return;
+    BOOL lifted = [e touchesMatchingPhase:NSTouchPhaseEnded | NSTouchPhaseCancelled inView:nil].count > 0;
+    NSUInteger n = contacts.count, began = 0;
+    NSMutableSet *ids = n ? [NSMutableSet setWithCapacity:n] : nil;
     double x = 0, y = 0;
-    for (NSTouch *touch in contacts) { x += touch.normalizedPosition.x; y += touch.normalizedPosition.y; }
-    CGPoint p = CGPointMake(x/fingers,y/fingers);
-    if (!swipeState) {
-        id user = [NSUserDefaults.standardUserDefaults objectForKey:@"com.apple.swipescrolldirection"];
-        natural = (!user || [user boolValue]) ? -1 : 1;
-        swipeState = 1;
-        swipeAnchor = p;
+    for (NSTouch *touch in contacts) {
+        x += touch.normalizedPosition.x;
+        y += touch.normalizedPosition.y;
+        if (touch.phase == NSTouchPhaseBegan) ++began;
+        if (touch.identity) [ids addObject:touch.identity];
+    }
+    BOOL fresh = n && (began == n || (touchIDs.count && ids.count == n && ![touchIDs intersectsSet:ids]));
+    BOOL held = tracked || NSEvent.pressedMouseButtons || BCSwitchActive() || BCPracticing() || BCRecording();
+    BOOL enabled = [settings[@"trackpad_swipe"] boolValue];
+    BCSwipeOptions o = BCNormalizeSwipe([settings[@"trackpad_swipe_fingers"] unsignedIntValue],
+        [settings[@"trackpad_swipe_threshold"] doubleValue],enabled && lab(@"swipe_scrub"));
+    BCContacts f = {now(), n ? x/n : 0, n ? y/n : 0, (unsigned)n, fresh, lifted, held};
+    BCTouchResult r = BCTouch(&pad,o,f);
+    if (r.accepted) touchIDs = ids;
+    if (r.slide) BCPost(BC_SYSTEM,@"slide");
+    if (r.dismiss) BCScrub(nil);
+    if (!enabled) return;
+    if (r.anchor) {
+        ++generation;
+        id preference = [NSUserDefaults.standardUserDefaults objectForKey:@"com.apple.swipescrolldirection"];
+        natural = (!preference || [preference boolValue]) ? -1 : 1;
         swipePointer = CGEventGetLocation(event);
-        distance = 0;
-        return;
     }
-    if (swipeState == 3) return;
-    double dx = p.x-swipeAnchor.x, dy = p.y-swipeAnchor.y;
-    if (swipeState == 1 && fabs(dy) > .035 && fabs(dy) > fabs(dx)) { swipeState = -1; return; }
-    if (swipeState == 1 && (fabs(dx) < .018 || fabs(dx) < fabs(dy)*1.35)) return;
-    distance = dx*natural;
-    swipeState = 2;
-    if (lab(@"swipe_scrub")) sendSwipe(YES);
-    else if (fabs(dx)*100 >= [settings[@"trackpad_swipe_threshold"] doubleValue]) {
-        sendSwipe(NO);
-        swipeState = 3;
+    if (r.commit || r.preview) {
+        gesture(@{@"kind":r.preview ? @"scrub" : @"swipe", @"x":@(llround(swipePointer.x)),
+                  @"y":@(llround(swipePointer.y)),@"amount":@(llround(r.travel * natural * 10000)),
+                  @"generation":@(generation)},r.preview);
     }
+}
+
+static BOOL dropScroll(CGEventRef event) {
+    if (![settings[@"trackpad_swipe"] boolValue] || ![settings[@"trackpad_swipe_suppress_scroll"] boolValue] ||
+        !CGEventGetIntegerValueField(event,kCGScrollWheelEventIsContinuous)) return NO;
+    double x = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis2);
+    double y = CGEventGetDoubleValueField(event,kCGScrollWheelEventPointDeltaAxis1);
+    if (!x && !y) {
+        x = CGEventGetDoubleValueField(event,kCGScrollWheelEventFixedPtDeltaAxis2);
+        y = CGEventGetDoubleValueField(event,kCGScrollWheelEventFixedPtDeltaAxis1);
+    }
+    return BCDropScroll(&pad,now(),true,(int)CGEventGetIntegerValueField(event,kCGScrollWheelEventScrollPhase),
+        (int)CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase),x,y);
 }
 
 static BOOL startKey(CGEventRef event) {
@@ -250,7 +265,7 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
     @autoreleasepool {
         @try {
             if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
-                cancelDrag(); dismissOverlay(); finishSwipe(YES);
+                cancelDrag(); dismissOverlay(); resetSwipe();
                 if (BCSwitchActive()) BCSwitchKey(@"cancel");
                 if (tap) CGEventTapEnable(tap,true);
                 BCPost(BC_SYSTEM,type == kCGEventTapDisabledByTimeout ? @"tap-timeout" : @"tap-input");
@@ -259,7 +274,8 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
             if (!event || !tap || BCScene || BCSleeping || BCOverview) return event;
             if (type == (CGEventType)NSEventTypeGesture) touchFrame(event);
             else switch (type) {
-                case kCGEventLeftMouseDown: finishSwipe(YES); startMouse(event,CGEventGetLocation(event)); break;
+                case kCGEventRightMouseDown: case kCGEventOtherMouseDown: pressPointer(); break;
+                case kCGEventLeftMouseDown: pressPointer(); startMouse(event,CGEventGetLocation(event)); break;
                 case kCGEventLeftMouseDragged: mouseDrag(CGEventGetLocation(event),NO); break;
                 case kCGEventLeftMouseUp: mouseDrag(CGEventGetLocation(event),YES); break;
                 case kCGEventMouseMoved:
@@ -270,10 +286,7 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
                     if (startKey(event)) return NULL;
                     break;
                 case kCGEventScrollWheel:
-                    if ([settings[@"trackpad_swipe_suppress_scroll"] boolValue] &&
-                        ((swipeState >= 2 && now()-lastTouch < .35) ||
-                         (now() < suppressUntil && CGEventGetIntegerValueField(event,kCGScrollWheelEventMomentumPhase))))
-                        return NULL;
+                    if (dropScroll(event)) return NULL;
                     break;
                 default: break;
             }
@@ -283,6 +296,9 @@ static CGEventRef onEvent(CGEventTapProxy proxy, CGEventType type, CGEventRef ev
 }
 
 void BCApplyInputState(BCDict state) {
+    if (![settings[@"trackpad_swipe_fingers"] isEqual:state[@"prefs"][@"trackpad_swipe_fingers"]] ||
+        ![settings[@"trackpad_swipe"] isEqual:state[@"prefs"][@"trackpad_swipe"]] ||
+        lab(@"swipe_scrub") != [state[@"labs"][@"swipe_scrub"] boolValue]) resetSwipe();
     model = state;
     settings = model[@"prefs"];
     if (![features[@"command_tab"] boolValue] && [model[@"labs"][@"command_tab"] boolValue]) releaseTab = NO;
@@ -303,6 +319,7 @@ BOOL BCEnablePointer(void) {
     if (tap) return YES;
     if (BCScene) return NO;
     CGEventMask events = CGEventMaskBit(kCGEventLeftMouseDown)|CGEventMaskBit(kCGEventLeftMouseUp)|
+        CGEventMaskBit(kCGEventRightMouseDown)|CGEventMaskBit(kCGEventOtherMouseDown)|
         CGEventMaskBit(kCGEventLeftMouseDragged)|CGEventMaskBit(kCGEventMouseMoved)|CGEventMaskBit(kCGEventFlagsChanged)|
         CGEventMaskBit(kCGEventKeyDown)|CGEventMaskBit(kCGEventScrollWheel)|CGEventMaskBit(NSEventTypeGesture);
     tap = CGEventTapCreate(kCGSessionEventTap,kCGHeadInsertEventTap,kCGEventTapOptionDefault,events,onEvent,NULL);
@@ -316,7 +333,7 @@ BOOL BCEnablePointer(void) {
 }
 
 void BCCancelPointer(void) {
-    cancelDrag(); dismissOverlay(); finishSwipe(YES);
+    cancelDrag(); dismissOverlay(); resetSwipe();
     if (BCSwitchActive()) BCSwitchKey(@"cancel");
     BCPreview(nil);
 }

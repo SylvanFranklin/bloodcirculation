@@ -36,7 +36,7 @@ static void *controller(void *context) {
 static NSTimeInterval spaceUntil;
 BOOL BCObserveSpace(BOOL shield) {
     NSTimeInterval t = NSProcessInfo.processInfo.systemUptime;
-    if (shield) spaceUntil = MAX(spaceUntil, t + .30);
+    if (shield) spaceUntil = MAX(spaceUntil, t + .35);
     BOOL held = t < spaceUntil;
     if (held != BCOverview) {
         BCOverview = held;

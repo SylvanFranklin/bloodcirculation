@@ -14,7 +14,7 @@ APP = ROOT / "build/bloodcirculation.app"
 CLI = APP / "Contents/MacOS/bloodcirculation"
 PANES = ("general", "layout", "workspaces", "rules", "shortcuts", "activity", "labs",
          "setup", "tour", "arrange", "playground", "updates")
-CAPSULES = ("hud", "hud-layouts", "overlay", "switcher", "icon")
+CAPSULES = ("hud", "hud-layouts", "scrub", "overlay", "switcher", "icon")
 
 
 def run(dest, support):

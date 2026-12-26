@@ -52,6 +52,7 @@ NSString *BCDetach(BCDict window);
 
 NSString *BCKeyName(CGKeyCode code, BOOL shifted);
 BOOL BCEnablePointer(void);
+BOOL BCActiveScrub(NSNumber *serial);
 void BCDisablePointer(void);
 void BCApplyInputState(BCDict model);
 void BCReleaseCommandTab(void);

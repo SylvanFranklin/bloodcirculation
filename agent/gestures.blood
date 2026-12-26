@@ -29,12 +29,11 @@ priv fn preview(mut a: Agent, g: Gesture) needs { Bridge } fails { Problem } {
 
 pub fn Agent.gesture(mut a: Agent, g: Gesture) needs { Bridge, Files } fails { Problem } {
     if !a.automatic || a.restoring || !a.stopping.is_empty() || a.st.backend.scan.sleeping || a.st.backend.scan.overview { return }
+    if a.st.session.now < a.slide_until && g.kind != "swipe" && g.kind != "scrub" { return }
     if g.kind == "preview" { preview(mut a, g)?; return }
     if g.kind == "scrub" {
-        let target = a.st.session.swipe(g)
         if a.st.backend.live {
-            let payload = "{\"desk\":$target,\"amount\":${g.amount}}"
-            let _ = native("scrub", payload)?
+            let _ = native("scrub", std.json.encode(a.st.session.swipe_position(g)))?
         }
         return
     }

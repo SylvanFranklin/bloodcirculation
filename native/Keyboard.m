@@ -192,7 +192,7 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
             result = replaceKeys(translated(keys));
             if (result == BCKeysInstalled) {
                 BCObserveStart();
-                BCEnablePointer();
+                if (!BCEnablePointer()) BCPost(BC_SYSTEM, @"tap-failed");
             }
             if (result == BCKeysLost && [op isEqual:@"try-hotkeys"]) BCPost(BC_SYSTEM, @"hotkey-loss");
         });

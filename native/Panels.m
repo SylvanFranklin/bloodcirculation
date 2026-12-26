@@ -181,12 +181,18 @@ void BCShowHUD(void) {
 }
 
 void BCScrub(BCDict note) {
+    if (note && !BCActiveScrub(note[@"generation"])) return;
     BCDict c = BCCard(note[@"desk"]);
     NSUInteger ticket = ++scrubEpoch;
     if (!note || !c || BCScene || BCSleeping) { [scrub orderOut:nil]; return; }
     if (!scrub) scrub = BCPanel(NO);
-    showCapsule(scrub,c[@"display"],c[@"id"]);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,400*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
+    static NSNumber *track;
+    if (!scrub.visible || ![track isEqual:note[@"generation"]]) {
+        track = note[@"generation"];
+        showCapsule(scrub,c[@"display"],c[@"id"]);
+    }
+    BCMoveMarker(scrub.contentView,note);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,4000*NSEC_PER_MSEC),dispatch_get_main_queue(),^{
         if (ticket == scrubEpoch) [scrub orderOut:nil];
     });
 }

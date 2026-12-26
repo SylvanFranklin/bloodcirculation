@@ -22,6 +22,11 @@ static NSView *sceneView(NSString *pane) {
     if ([pane isEqual:@"icon"]) return [[BCIconCanvas alloc] initWithFrame:NSMakeRect(0,0,512,512)];
     if ([pane isEqual:@"switcher"]) return BCSwitcherView();
     if ([pane isEqual:@"overlay"]) return BCOverlayView(BCState[@"focused"]);
+    if ([pane isEqual:@"scrub"]) {
+        NSView *view = BCHUDView(@0,@3);
+        BCMoveMarker(view,@{@"desk":@3,@"origin":@2,@"toward":@3,@"fraction":@6800});
+        return view;
+    }
     if ([pane isEqual:@"hud"] || [pane isEqual:@"hud-layouts"]) {
         if ([pane isEqual:@"hud-layouts"]) {
             NSMutableDictionary *state = [BCState mutableCopy], *prefs = [state[@"prefs"] mutableCopy];
@@ -61,7 +66,7 @@ BOOL BCWriteScene(NSString *pane, NSString *output) {
 
 void BCShowSample(NSString *pane) {
     if (!BCScene) return;
-    if (![@[@"hud",@"hud-layouts",@"switcher",@"overlay"] containsObject:pane]) {
+    if (![@[@"hud",@"hud-layouts",@"scrub",@"switcher",@"overlay"] containsObject:pane]) {
         BCShowSettings(pane,nil);
         return;
     }
