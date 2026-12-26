@@ -25,6 +25,9 @@ pub fn load_memory(path: str) -> Memory needs { std.sys.Fs } fails { Problem } {
 pub fn Session.resume_workspace(mut s: Session, dir: str, ignore: bool) needs { std.sys.Fs } fails { Problem } {
     if !ignore && (try load_workspace("$dir/workspace-state.json")) is .Ok(state) {
         s.state = state.clone()
+        // move-workspace commits its monitor to config.toml. Respect a
+        // subsequent offline edit instead of restoring a stale override.
+        for desk in mut s.state.desks { desk.monitor = "" }
         for c in mut s.state.clients {
             // Parking exemptions and retries expire with the agent.
             c.refused = 0

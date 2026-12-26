@@ -196,3 +196,26 @@ test "settled passes require exact observations, completed writes and stable con
         assert held.retry_ms > 0 && st.stable.is_none()
     }
 }
+
+test "a concurrent assignment edit rolls back the display, saved workspace and parked frames" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-display-rollback")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        st.present(false)?
+        let first = st.backend.scan.apps[0].windows[0].frame
+        let doc = open_document("$dir/config.toml")?
+        let before = doc.source.clone()
+        let _ = change_assignment(mut doc, 1, "monitor", "secondary")?
+        let edit = doc.prepare(before)?
+        let newer = "version=1\n# newer\n"
+        save_state(doc.path, newer)?
+        let action = parse_action("move-workspace next", false)?
+        assert (try st.perform_with(action, edit)).is_err()
+        assert st.session.state.display == 0 && st.session.monitor(1) == 0
+        assert read_text(doc.path)? == newer
+        assert st.ledger.entries.is_empty() && st.backend.scan.apps[0].windows[0].frame == first
+        assert load_workspace("$dir/workspace-state.json")?.lanes[0].active == 1
+    }
+}

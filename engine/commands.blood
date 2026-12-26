@@ -76,7 +76,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
         s.show(next, if order.is_empty() { 0 } else { order[order.len() - 1] }, false, true)?
         return
     } else {
-        s.state.desks[id].monitor = s.screens[dest].display.id.clone()
+        s.state.desks[id].monitor = s.selector(dest)
         s.state.lanes[source].active = replacement
         s.state.lanes[source].previous = 0
         s.show(id, 0, false, true)?

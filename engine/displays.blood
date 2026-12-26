@@ -22,6 +22,10 @@ pub fn on_screen(screens: [Screen], frame: Rect) -> bool {
     false
 }
 
+pub fn Session.selector(s: Session, d: u64) -> str {
+    if d == 0 { "main" } else if d == 1 { "secondary" } else { s.screens[d].display.id.clone() }
+}
+
 pub fn Session.monitor(s: Session, id: u64) -> u64 {
     if s.state.per_display && canonical(id) <= 10 { return std.num.min(pool(id), s.screens.len() - 1) }
     let name = s.state.desks[id].monitor.clone()

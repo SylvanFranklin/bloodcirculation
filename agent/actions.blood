@@ -33,7 +33,19 @@ priv fn send_tab(mut a: Agent, action: Action) -> bool needs { Files, Bridge } f
     true
 }
 
-pub fn Agent.input(mut a: Agent, action: Action) needs { Files, Bridge } fails { Problem } {
+priv fn monitor_edit(a: Agent, target: str) -> Option<ConfigWrite> needs { Files, std.sys.Fs } fails { Problem } {
+    let id = a.st.session.state.active()
+    if id == 0 || (a.st.session.state.per_display && canonical(id) <= 10) { return .None }
+    let d = a.st.session.next_display(a.st.session.state.display, target)?
+    if d == a.st.session.state.display { return .None }
+    let doc = open_document(a.config_path)?
+    if Files.mtime(a.config_path) != a.config_time { fail problem("workspace assignments have changed, try again") }
+    let before = doc.source.clone()
+    let _ = change_assignment(mut doc, id, "monitor", a.st.session.selector(d))?
+    doc.prepare(before)?
+}
+
+pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     if !a.automatic { fail problem("automatic tiling is paused") }
     if !a.stopping.is_empty() { fail problem("agent is stopping") }
     let id = a.st.session.state.active()
@@ -47,7 +59,13 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, Bridge } fails {
     let source = a.st.session.state.focused
     let before = a.st.session.state.index(source)
     let old = if before is .Some(i) { a.st.session.state.clients[i].desk } else { 0 }
-    a.st.perform(action)?
+    if v == "move-workspace" {
+        a.refresh_config()?
+        if !a.automatic { fail problem("automatic tiling is paused") }
+        let write = monitor_edit(a, action.arg)?
+        a.st.perform_with(action, write)?
+        if write.is_some() { a.next_check = 0 }
+    } else { a.st.perform(action)? }
     if v == "move" && before is .Some(i) && a.st.session.state.clients[i].desk != old &&
          a.st.session.state.clients[i].moved {
         let c = a.st.session.state.clients[i].clone()
@@ -64,7 +82,7 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, Bridge } fails {
     a.last_action = a.st.session.now
 }
 
-pub fn Agent.control(mut a: Agent, line: str) -> str needs { Files, Bridge } fails { Problem } {
+pub fn Agent.control(mut a: Agent, line: str) -> str needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     let action = parse_action(line, false)?
     let v = action.verb.clone()
     match v {

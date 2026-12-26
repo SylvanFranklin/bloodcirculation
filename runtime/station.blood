@@ -89,11 +89,16 @@ priv fn rollback(mut st: Station, move old: Checkpoint) {
 }
 
 pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Files } fails { Problem } {
+    commit_action(mut st, move old, .None)?
+}
+
+priv fn commit_action(mut st: Station, move old: Checkpoint, write: Option<ConfigWrite>) needs { Bridge, Files } fails { Problem } {
     st.stable = .None
     let outcome = try {
         st.session.state.validate()?
         st.present(true)?
         st.session.persist(st.dir)?
+        if write is .Some(w) { w.commit()? }
     }
     if outcome is .Err(e) {
         // A missing reveal acknowledgement never authorizes hiding the
@@ -103,6 +108,7 @@ pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Fil
         st.session.raise_slot = st.session.state.focused
         st.session.arrange()
         let _ = try st.present(false)
+        if write.is_some() { let _ = try st.session.persist(st.dir) }
         let _ = try st.focus()
         fail problem(e.message)
     }
@@ -112,12 +118,16 @@ pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Fil
 }
 
 pub fn Station.perform(mut st: Station, action: Action) needs { Bridge, Files } fails { Problem } {
+    st.perform_with(action, .None)?
+}
+
+pub fn Station.perform_with(mut st: Station, action: Action, write: Option<ConfigWrite>) needs { Bridge, Files } fails { Problem } {
     let old = st.begin()
     if (try st.session.execute(action)) is .Err(e) {
         rollback(mut st, move old)
         fail problem(e.message)
     }
-    st.finish(move old)?
+    commit_action(mut st, move old, write)?
 }
 
 pub fn Station.pointer(mut st: Station, g: Gesture) needs { Bridge, Files } fails { Problem } {

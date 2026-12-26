@@ -97,6 +97,7 @@ def integration(directory, mode):
         assert len(json.loads(ledger.read_text())) == 2
         ctl("move-workspace next")
         assert query("status")["active_workspaces"] == [1, 3]
+        assert 'monitor = "secondary"' in path.read_text() and "scratchpad=true" in path.read_text()
         ctl("move-app org.example.Editor 4")
         ctl("switch 4")
         assert sum(w["workspace"] == 4 for w in query("debug")["tiles"]) == 2

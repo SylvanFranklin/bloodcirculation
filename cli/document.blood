@@ -16,12 +16,29 @@ pub fn open_document(path: str) -> Document needs { std.sys.Fs } fails { Problem
     Document { path: path.clone(), exists, source, config }
 }
 
-pub fn Document.commit(d: Document, before: str) needs { std.sys.Fs, Files } fails { Problem } {
-    if d.source == before { return }
+// Prepare and validate before touching windows. The compare-and-replace
+// happens at commit time, so a concurrent editor wins over a stale command.
+pub struct ConfigWrite {
+    pub path: str
+    pub source: str
+    pub before: str
+    pub exists: bool
+}
+
+pub fn Document.prepare(d: Document, before: str) -> Option<ConfigWrite> needs { std.sys.Fs } fails { Problem } {
+    if d.source == before { return .None }
     let _ = parse_config(d.source)?
     let parent = std.path.parent(d.path) ?? "."
     if !d.exists && !parent.is_empty() { ensure_directory(parent)? }
-    atomic(d.path, d.source, before, if d.exists { 1 } else { 2 })?
+    .Some(ConfigWrite { path: d.path.clone(), source: d.source.clone(), before: before.clone(), exists: d.exists })
+}
+
+pub fn ConfigWrite.commit(write: ConfigWrite) needs { Files } fails { Problem } {
+    atomic(write.path, write.source, write.before, if write.exists { 1 } else { 2 })?
+}
+
+pub fn Document.commit(d: Document, before: str) needs { std.sys.Fs, Files } fails { Problem } {
+    if d.prepare(before)? is .Some(write) { write.commit()? }
 }
 
 pub fn quoted(s: str) -> str {
