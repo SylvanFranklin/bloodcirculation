@@ -23,7 +23,8 @@ pub fn load_memory(path: str) -> Memory needs { std.sys.Fs } fails { Problem } {
 }
 
 pub fn Session.resume_workspace(mut s: Session, dir: str, ignore: bool) needs { std.sys.Fs } fails { Problem } {
-    if !ignore && (try load_workspace("$dir/workspace-state.json")) is .Ok(state) {
+    if !ignore && (try load_workspace(s.scope.path(dir, "workspace-state"))) is .Ok(state) &&
+        s.scope.accepts(s.config, state) {
         s.state = state.clone()
         // move-workspace commits its monitor to config.toml. Respect a
         // subsequent offline edit instead of restoring a stale override.
@@ -44,13 +45,13 @@ pub fn Session.resume_workspace(mut s: Session, dir: str, ignore: bool) needs { 
         s.arrange()
         s.record_targets()
     }
-    if !ignore && (try load_memory("$dir/window-memory.json")) is .Ok(memory) { s.memory = memory.clone() }
+    if !ignore && (try load_memory(s.scope.path(dir, "window-memory"))) is .Ok(memory) { s.memory = memory.clone() }
 }
 
 pub fn Session.persist(mut s: Session, dir: str) needs { Files } fails { Problem } {
     if !s.dirty { return }
     s.state.validate()?
-    save_state("$dir/workspace-state.json", std.json.encode(s.state))?
+    save_state(s.scope.path(dir, "workspace-state"), std.json.encode(s.state))?
     s.dirty = false
 }
 
@@ -58,7 +59,7 @@ pub fn Session.remember(mut s: Session, dir: str, scan: Survey, stamp: u64) need
     let prior = s.memory.clone()
     if !s.snapshot_memory(scan, stamp) { return }
     if !s.memory.valid() { s.memory = move prior; fail problem("placement memory out of bounds") }
-    save_state("$dir/window-memory.json", std.json.encode(s.memory)) catch {
+    save_state(s.scope.path(dir, "window-memory"), std.json.encode(s.memory)) catch {
         Problem { message, .. } => { s.memory = move prior; fail problem(message) }
     }
 }

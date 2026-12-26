@@ -68,6 +68,7 @@ pub fn Session.touch(mut s: Session) {
 
 pub fn Session.require_desk(s: Session, id: u64) fails { Problem } {
     if id == 0 || id > LAST_DESK || !s.state.desks[id].enabled { fail problem("workspace is not enabled") }
+    if !s.manages(id) { fail problem("workspace is outside the managed display") }
 }
 
 pub fn Session.tile(mut s: Session, id: u64, slot: u64) {
@@ -112,7 +113,7 @@ pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
     if slot != 0 && (!reported || s.state.focused != 0) { s.state.remember_tile(slot) }
     s.state.focus(slot)
     if slot == 0 {
-        if s.state.visit == 0 { s.state.display = 0 }
+        if s.state.visit == 0 && s.state.lanes[0].active != 0 { s.state.display = 0 }
         else if s.state.shown(s.state.visit) { s.state.display = s.monitor(s.state.visit) }
     }
     s.raise_slot = s.state.focused

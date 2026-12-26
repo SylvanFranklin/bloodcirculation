@@ -1,0 +1,69 @@
+namespace bloodcirculation
+
+test "restricted displays neither adopt nor move windows on the other monitor" {
+    assert display_scope("both")? == .Both
+    assert display_scope("main")? == .Main
+    assert display_scope("secondary")? == .Secondary
+    assert (try display_scope("panel")).is_err()
+    let scan = desktop()
+    scan.apps[1].windows[0].frame.x = -1400
+    for scope in [DisplayScope.Main, DisplayScope.Secondary] {
+        let s = scoped_session(Config {}, scan.screens, 0, scope)?
+        let _ = s.ingest(scan)?
+        let main = scope == .Main
+        let id: u64 = if main { 1 } else { 6 }
+        assert s.state.active_list() == [address(id)]
+        assert s.state.clients.len() == 1 && s.state.clients[0].desk == id
+        let app: u64 = if main { 0 } else { 1 }
+        assert s.state.clients[0].window == scan.apps[app].windows[0].id
+        assert (try s.act("move-workspace next")).is_err()
+        assert (try s.act(if main { "switch 6" } else { "switch 1" })).is_err()
+        assert s.state.active() == id
+        s.state.validate()?
+    }
+}
+
+test "a restricted route fails before advancing window ownership" {
+    let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='route'\nworkspace=6")?
+    let scan = desktop()
+    let s = scoped_session(move cfg, scan.screens, 0, .Main)?
+    assert (try s.ingest(scan)).is_err()
+    assert s.state.clients.is_empty() && s.state.model.workspace.slots.is_empty()
+    s.state.validate()?
+}
+
+test "a disconnected secondary does not silently adopt the main monitor" {
+    let scan = desktop()
+    let _ = scan.screens.pop()?
+    let s = scoped_session(Config {}, scan.screens, 0, .Secondary)?
+    let _ = s.ingest(scan)?
+    assert s.state.clients.is_empty() && s.state.active_list().is_empty()
+    s.act("switch 7")?
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2 && s.state.active() == 7
+    s.state.validate()?
+}
+
+test "scoped sessions can resume without replacing the normal session" {
+    provide { std.sys.Host, Files } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-scoped")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let scan = desktop()
+        let normal = new_session(Config {}, scan.screens, 0)?
+        let _ = normal.ingest(scan)?
+        normal.act("switch 2")?
+        normal.persist(dir)?
+        let main = scoped_session(Config {}, scan.screens, 500, .Main)?
+        main.resume_workspace(dir, false)?
+        assert main.state.clients.is_empty() && main.state.active() == 1
+        main.act("switch 3")?
+        main.persist(dir)?
+        let restored = scoped_session(Config {}, scan.screens, 1000, .Main)?
+        restored.resume_workspace(dir, false)?
+        assert restored.state.active() == 3
+        let original = new_session(Config {}, scan.screens, 1500)?
+        original.resume_workspace(dir, false)?
+        assert original.state.active() == 2 && original.state.clients.len() == 2
+    }
+}

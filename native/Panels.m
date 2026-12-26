@@ -110,6 +110,14 @@ void BCUpdatePanels(void) {
     if ([features[@"dim_inactive_displays"] boolValue] && !BCIsShowingSettings()) {
         for (NSUInteger i=0;i<[BCState[@"screens"] count];++i) {
             if (i == [BCState[@"display"] unsignedIntegerValue]) continue;
+            BOOL managed = NO;
+            for (BCDict card in BCState[@"cards"]) {
+                if ([card[@"display"] unsignedIntegerValue] == i && [card[@"visible"] boolValue]) {
+                    managed = YES;
+                    break;
+                }
+            }
+            if (!managed) continue;
             if (dims.count <= used) {
                 NSPanel *dim = BCPanel(NO);
                 dim.backgroundColor = [NSColor colorWithWhite:0 alpha:.14];

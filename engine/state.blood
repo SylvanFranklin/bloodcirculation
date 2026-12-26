@@ -303,6 +303,7 @@ pub fn State.validate(s: State) fails { Problem } {
 }
 
 pub struct Session {
+    pub scope: DisplayScope = .Both
     pub state: State = State {}
     pub config: Config = Config {}
     pub screens: Vec<Screen> = []

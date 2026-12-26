@@ -101,12 +101,13 @@ priv fn receive(mut a: Agent) needs { std.sys.Fs, Files, Bridge } fails { Proble
     }
 }
 
-pub fn serve(dir: str, path: str, fixture: str, stepped: bool) needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+pub fn serve(dir: str, path: str, fixture: str, stepped: bool) needs { std.sys.Env, std.sys.Fs, Bridge, Files } fails { Problem } {
+    let scope = display_scope(std.sys.Env.var("BLOODCIRCULATION_MANAGED_DISPLAY") ?? "both")?
     secure_support(dir)?
     if Bridge.listen(dir) != 0 { fail problem("agent already running or control socket unavailable under $dir") }
     defer Bridge.stop()
     Bridge.signals()
-    let a = boot(dir, path, fixture)?
+    let a = boot(dir, path, fixture, scope)?
     a.stepped = stepped && !a.st.backend.live
     while !a.finished {
         a.st.session.now = Files.millis(0)

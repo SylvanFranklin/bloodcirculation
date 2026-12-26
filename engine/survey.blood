@@ -164,7 +164,7 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
             let center = screen_at(s.screens, w.frame.cx(), w.frame.cy())
             // A connected display without an assigned workspace stays
             // independent. Never pull those windows onto the main display.
-            if center is .Some(d) && s.state.lanes[d].active == 0 && policy.home == 0 { continue }
+            if center is .Some(d) && s.state.lanes[d].active == 0 && (s.scope != .Both || policy.home == 0) { continue }
             if center.is_none() && !w.modal && !w.frame.visible_on(s.area(s.state.active())) {
                 // A newly relaunched app may reopen at a saved parking corner.
                 let corner = false

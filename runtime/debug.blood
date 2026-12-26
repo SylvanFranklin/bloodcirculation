@@ -67,10 +67,23 @@ pub fn Session.summary(s: Session, id: u64) -> DisplaySummary {
 pub fn Station.debug(st: Station) -> DebugState {
     let scan = st.backend.scan
     let s = st.session
-    let state = DebugState { focused: scan.focused, frontmost: scan.frontmost, active_workspaces: s.state.active_list() }
-    for lane in s.state.lanes {
-        let id = lane.active
+    let state = DebugState { focused: scan.focused, frontmost: scan.frontmost, active_workspaces: [] }
+    for d in 0..s.state.lanes.len() {
+        let id = s.state.lanes[d].active
+        // Debug includes the other connected desktop, even in a restricted
+        // run. It owns no managed windows and is omitted from ctl status.
+        if id == 0 && s.scope != .Both && (d < 2 || !s.state.per_display) {
+            for n in 1..=LAST_LETTER {
+                let candidate = s.resolve(n, d)
+                if !s.state.per_display && display_index(s.screens, s.config.monitor(candidate)).is_none() { continue }
+                if s.state.desks[candidate].enabled && s.monitor(candidate) == d {
+                    id = candidate
+                    break
+                }
+            }
+        }
         if id == 0 { continue }
+        state.active_workspaces.push(address(id))
         state.displays.push(s.summary(id))
         for p in s.projection(id) {
             if s.state.index(p.key) is .Some(i) {

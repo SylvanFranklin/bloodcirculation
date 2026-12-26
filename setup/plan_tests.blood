@@ -38,7 +38,7 @@ test "setup preview is read-only, arrangement moves once and undo restores origi
         let path = "$dir/fixture.json"
         let config = "$dir/config.toml"
         save_state(path, std.json.encode(scan))?
-        let a = boot(dir, config, path)?
+        let a = boot(dir, config, path, .Both)?
         a.pause(true)
         a.sys.accessibility = false
         a.check_setup()?

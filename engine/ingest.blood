@@ -90,7 +90,7 @@ priv fn new_client(mut s: Session, app: Sample, w: Reading, slot: u64,
     else if routed { id = s.resolve(rule.home, s.state.display) }
     else if rule.home == 0 && memory is .Some(old) {
         let prior = s.resolve(old.workspace.id, s.monitor(id))
-        if s.state.desks[prior].enabled { id = prior }
+        if s.state.desks[prior].enabled && s.manages(prior) { id = prior }
     }
     else if empty != 0 && screen_at(s.screens, w.frame.cx(), w.frame.cy()).is_some() {
         id = empty
@@ -209,6 +209,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
         current is .Some(observed) && scan.frontmost == .Some(observed.app) &&
         ((s.transient.guarded is .Some(left) && observed.app != left.app) ||
          (s.transient.guarded.is_none() && s.state.visit == 0 && s.transient.cycle > 1))
+    let admitted = !had_focus && s.transient.unmanaged.valid() && previous == current
     s.transient.external = current
     s.transient.unmanaged = empty_rect()
     if current is .Some(key) && s.state.physical(key).is_none() && scan.reading(key) is .Some(item) &&
@@ -222,7 +223,7 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
     let .Some(win) = current else { return }
     let .Some(i) = s.state.physical(win) else { return }
     let slot = s.state.clients[i].slot
-    if s.state.clients[i].suspended || (!revisit && s.now < s.transient.focus_until) { return }
+    if s.state.clients[i].suspended || (!revisit && !admitted && s.now < s.transient.focus_until) { return }
     if s.state.visible(s.state.clients[i]) {
         if s.state.focused == slot && s.state.visit == 0 && s.transient.cycle > 1 &&
             s.state.clients[i].mode == .Tile {
@@ -274,6 +275,7 @@ pub fn Session.ingest(mut s: Session, scan: Survey) -> Vec<Decision> fails { Pro
         for key in expired { let _ = s.transient.handoff.remove(key) }
     }
     let obs = s.observe(scan)
+    if s.scope != .Both { s.check_routes(scan, obs)? }
     let except: Vec<Window> = []
     if s.transient.detached is .Some(w) { except.push(w) }
     let events = reconcile(mut s.state.model, obs, s.evidence, 2, except)

@@ -153,6 +153,17 @@ pub fn Station.perform_with(mut st: Station, action: Action, write: Option<Confi
             st.session.state.display = d
         }
     }
+    // A workspace transfer records its source even when the destination
+    // is outside the scope. With no focus history, the main lane is first.
+    if action.verb == "move-workspace" && st.session.screens.len() > 1 &&
+        (!st.session.state.per_display || canonical(st.session.state.active()) > 10) &&
+        st.session.state.visit == 0 && st.session.state.focused == 0 {
+        let d = if st.session.transient.unmanaged.valid() {
+            let frame = st.session.transient.unmanaged
+            screen_at(st.session.screens, frame.cx(), frame.cy()) ?? 0
+        } else { 0 }
+        st.session.state.record_visit(st.session.state.lanes[d].active)
+    }
     let old = st.begin()
     if (try st.session.execute(action)) is .Err(e) {
         rollback(mut st, move old)

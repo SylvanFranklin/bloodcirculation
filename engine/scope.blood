@@ -1,0 +1,74 @@
+namespace bloodcirculation
+
+// A restricted run manages selectors, not display numbers. An unplugged
+// secondary still resolves to the main screen, just as it does for a rule.
+@derive(Copy, Eq)
+pub enum DisplayScope { Both, Main, Secondary }
+
+pub fn display_scope(value: str) -> DisplayScope fails { Problem } {
+    match value {
+        "main" => .Main
+        "secondary" => .Secondary
+        "both" => .Both
+        _ => fail problem("BLOODCIRCULATION_MANAGED_DISPLAY must be main, secondary, or both")
+    }
+}
+
+pub fn DisplayScope.allows(scope: DisplayScope, selector: str) -> bool {
+    scope == .Both || (scope == .Main && selector == "main") ||
+    (scope == .Secondary && selector == "secondary")
+}
+
+pub fn DisplayScope.permits(scope: DisplayScope, cfg: Config, id: u64) -> bool {
+    if scope == .Both { return true }
+    if cfg.settings.per_display_workspaces && canonical(id) <= 10 {
+        // Extra pools are assigned to a physical display UUID, which
+        // neither of the two restricted symbolic selectors matches.
+        return scope == .Main && pool(id) == 0
+    }
+    scope.allows(cfg.monitor(id))
+}
+
+pub fn Session.manages(s: Session, id: u64) -> bool {
+    if s.scope == .Both { return true }
+    let selector = s.state.desks[id].monitor
+    if !selector.is_empty() { return s.scope.allows(selector) }
+    s.scope.permits(s.config, id)
+}
+
+// A restricted test run must never replace the user's all-display session.
+// Recovery remains shared so that parked windows are always recoverable.
+pub fn DisplayScope.path(scope: DisplayScope, dir: str, file: str) -> str {
+    match scope {
+        .Both => "$dir/$file.json"
+        .Main => "$dir/$file-main.json"
+        .Secondary => "$dir/$file-secondary.json"
+    }
+}
+
+pub fn DisplayScope.accepts(scope: DisplayScope, cfg: Config, state: State) -> bool {
+    if scope == .Both { return true }
+    for c in state.clients {
+        if !scope.permits(cfg, c.desk) { return false }
+    }
+    true
+}
+
+// Check rule targets before mutating the reconciler. A rejected window
+// cannot leave behind an unbound slot or partially changed layout.
+pub fn Session.check_routes(s: Session, scan: Survey, obs: Observation) fails { Problem } {
+    for sample in obs.applications {
+        if sample is .Complete { app, windows, .. } {
+            let consumed = s.state.clients.find_index({ c => c.window.app == app.id && c.consumed_route }).is_some()
+            for w in windows {
+                if s.state.physical(w.id).is_some() { continue }
+                let .Some(r) = scan.reading(w.id) else { continue }
+                let policy = s.config.disposition(app.bundle_id, r.title, w.resizable)
+                if policy.home != 0 && (policy.every || !consumed) {
+                    s.require_desk(s.resolve(policy.home, s.state.display))?
+                }
+                if !policy.floating { consumed = true }
+            }
+        }
+    }
+}

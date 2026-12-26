@@ -1,6 +1,6 @@
 namespace bloodcirculation
 
-pub fn boot(dir: str, path: str, simulation: str) -> Agent needs { std.sys.Fs, Bridge, Files } fails { Problem } {
+pub fn boot(dir: str, path: str, simulation: str, scope: DisplayScope) -> Agent needs { std.sys.Fs, Bridge, Files } fails { Problem } {
     let now = Files.millis(0)
     let ledger = load_ledger(dir)?
     let config: Option<Document> = try open_document(path)
@@ -9,7 +9,7 @@ pub fn boot(dir: str, path: str, simulation: str) -> Agent needs { std.sys.Fs, B
     let sys = if live { SystemInfo.read()? } else { SystemInfo { accessibility: true, login: "disabled" } }
     let scan = if live { Survey { screens: connected_screens()?, complete: false } }
                else { read_survey(read_text(simulation)?)? }
-    let session = new_session(move cfg, scan.screens, now)?
+    let session = scoped_session(move cfg, scan.screens, now, scope)?
     session.resume_workspace(dir, config.is_none())?
     let backend = Desktop { live, scan }
     let st = Station { session, ledger, backend, dir: dir.clone() }

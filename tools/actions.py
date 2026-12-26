@@ -33,6 +33,8 @@ def desktop(n, focus):
         frame = dict(x=50 if i <= n//2 else 1050, y=20, width=400, height=300)
         windows.append(dict(id=dict(app=APP, window_id=i), frame=frame))
     sample = dict(id=APP, bundle="com.example.Benchmark", windows=windows, focused=focus)
+    if not focus:
+        return dict(screens=displays, apps=[sample])
     return dict(screens=displays, apps=[sample], frontmost=APP,
                 focused=dict(app=APP, window_id=focus))
 
@@ -108,6 +110,7 @@ def compare_full(spec, path):
 def check(spec, folder):
     env = dict(os.environ, BLOODCIRCULATION_APPLICATION_SUPPORT=str(folder))
     env.pop("BLOODCIRCULATION_CONFIG", None)
+    env["BLOODCIRCULATION_MANAGED_DISPLAY"] = spec.get("scope", "both")
     path = folder / "desktop.json"
     path.write_text(json.dumps(spec.get("desktop") or desktop(spec["n"], spec["focus"])))
     (folder / "config.toml").write_text(spec.get("config", "version=1\n"))

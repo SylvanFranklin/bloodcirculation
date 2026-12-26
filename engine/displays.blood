@@ -45,7 +45,7 @@ pub fn Session.ordered(s: Session, display: u64, occupied_only: bool) -> Vec<u64
     let order: Vec<u64> = []
     for n in s.config.ordered() {
         let id = s.resolve(n, display)
-        if s.state.desks[id].enabled && s.monitor(id) == display &&
+        if s.state.desks[id].enabled && s.manages(id) && s.monitor(id) == display &&
             (!occupied_only || s.state.occupied(id) || s.state.shown(id)) { order.push(id) }
     }
     order
@@ -67,14 +67,14 @@ pub fn Session.next_display(s: Session, current: u64, target: str) -> u64 fails 
 }
 
 pub fn Session.replacement(s: Session, display: u64, exclude: u64, prior: u64) -> u64 {
-    if prior > 0 && prior != exclude && s.state.desks[prior].enabled && s.monitor(prior) == display { return prior }
+    if prior > 0 && prior != exclude && s.state.desks[prior].enabled && s.manages(prior) && s.monitor(prior) == display { return prior }
     let best: u64 = 0
     if s.state.per_display {
         let local = local_id(1, display)
-        if local != exclude { best = local }
+        if local != exclude && s.manages(local) { best = local }
     }
     for id in 1..=LAST_DESK {
-        if id != exclude && s.state.desks[id].enabled && s.monitor(id) == display {
+        if id != exclude && s.state.desks[id].enabled && s.manages(id) && s.monitor(id) == display {
             if best == 0 || s.state.desks[id].last_shown > s.state.desks[best].last_shown { best = id }
         }
     }
@@ -111,12 +111,19 @@ pub fn Session.set_screens(mut s: Session, screens: [Screen]) fails { Problem } 
         for x in old {
             if x.id == name { lane = x.clone(); break }
         }
-        if lane.active == 0 || !s.state.desks[lane.active].enabled || s.monitor(lane.active) != d {
-            lane.active = s.replacement(d, 0, lane.previous)
+        if lane.active == 0 || !s.state.desks[lane.active].enabled || !s.manages(lane.active) || s.monitor(lane.active) != d {
+            // The fallback monitor for a disconnected secondary does not
+            // authorize adopting windows on the primary at startup. It may
+            // still be selected explicitly by switching to a secondary desk.
+            if d == 0 && s.scope == .Secondary { lane.active = 0 }
+            else { lane.active = s.replacement(d, 0, lane.previous) }
             lane.previous = 0
         }
         if lane.active > 0 { s.state.desks[lane.active].last_shown = s.state.revision + 1 }
         s.state.lanes.push(lane)
+    }
+    if s.state.active() == 0 {
+        if s.state.lanes.find_index({ l => l.active != 0 }) is .Some(d) { s.state.display = d }
     }
     // When a display pool vanishes, merge it into the corresponding main
     // number. Never discard a hidden or floating member of a removed pool.
@@ -148,7 +155,11 @@ pub fn Session.set_screens(mut s: Session, screens: [Screen]) fails { Problem } 
 }
 
 pub fn new_session(move config: Config, screens: [Screen], now: u64) -> Session fails { Problem } {
-    let s = Session { config, started: now, now }
+    scoped_session(move config, screens, now, .Both)?
+}
+
+pub fn scoped_session(move config: Config, screens: [Screen], now: u64, scope: DisplayScope) -> Session fails { Problem } {
+    let s = Session { config, scope, started: now, now }
     s.set_screens(screens)?
     s
 }

@@ -9,6 +9,11 @@ pub fn Agent.refresh_config(mut a: Agent) needs { std.sys.Fs, Bridge, Files } fa
         a.warn("Invalid config.toml. Keeping the last valid settings.")
         return
     }
+    if !a.st.session.scope.accepts(doc.config, a.st.session.state) {
+        a.warn("A managed workspace would leave the selected display. Keeping the previous assignments.")
+        a.config_ok = false
+        return
+    }
     a.config_ok = true
     a.last_error = .None
     let before = a.should_pause()

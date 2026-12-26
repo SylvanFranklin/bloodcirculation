@@ -9,7 +9,7 @@ test "agent resumes after recovery and invalid hot reload retains the prior sett
         let fixture = "$dir/sample.json"
         save_state(config, "version=1\n[settings]\nhud=false")?
         save_state(fixture, std.json.encode(desktop()))?
-        let a = boot(dir, config, fixture)?
+        let a = boot(dir, config, fixture, .Both)?
         a.cycle(true)?
         assert a.automatic && !a.settings().hud && a.st.session.state.clients.len() == 2
         a.st.command("switch 2")?

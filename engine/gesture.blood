@@ -112,7 +112,7 @@ pub fn Session.drag(mut s: Session, g: Gesture) fails { Problem } {
 }
 
 pub fn Session.preview(s: Session, g: Gesture) -> State fails { Problem } {
-    let clone = Session { state: s.state.clone(), config: s.config.clone(), screens: s.screens.clone(), now: s.now }
+    let clone = Session { scope: s.scope, state: s.state.clone(), config: s.config.clone(), screens: s.screens.clone(), now: s.now }
     clone.drag(g)?
     clone.state
 }

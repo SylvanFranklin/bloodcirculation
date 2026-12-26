@@ -46,6 +46,8 @@ Environment:
   BLOODCIRCULATION_CONFIG            Override the path to config.toml
   BLOODCIRCULATION_APPLICATION_SUPPORT
                              Override the Application Support directory
+  BLOODCIRCULATION_MANAGED_DISPLAY
+                             Manage main, secondary, or both (default)
 
 Run 'bloodcirculation <command> --help' for command details."##
         "import-spaceman" => r##"Copy an existing configuration without copying state or replacing any existing file.

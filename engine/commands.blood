@@ -104,6 +104,7 @@ priv fn move_workspace(mut s: Session, arg: str) fails { Problem } {
     s.require_desk(id)?
     let dest = s.next_display(source, arg)?
     if source == dest { return }
+    if !s.scope.allows(s.selector(dest)) { fail problem("destination display is unmanaged") }
     let focus = s.state.focused
     if !s.state.per_display || canonical(id) > 10 { s.state.record_visit(id) }
     let previous = s.state.previous
@@ -169,6 +170,14 @@ priv fn target_slot(s: Session, a: Action) -> u64 fails { Problem } {
 
 priv fn destination(s: Session, a: Action, current: u64, all: bool) -> u64 {
     let d = s.monitor(current)
+    if s.state.per_display && s.state.focused == 0 && !s.state.empty_choice &&
+       !s.state.directed_empty && s.transient.unmanaged.valid() {
+        let frame = s.transient.unmanaged
+        let display = screen_at(s.screens, frame.cx(), frame.cy()) ?? d
+        // An unclaimed monitor has no per-display pool. Like an unknown
+        // display selector it resolves to the main number bank.
+        d = if display > 1 && s.state.lanes[display].active == 0 { 0 } else { display }
+    }
     if is_step(a.arg) { return next_member(s.ordered(d, !all), current, a.arg == "prev", .Stop) }
     s.resolve(a.desk, d)
 }
