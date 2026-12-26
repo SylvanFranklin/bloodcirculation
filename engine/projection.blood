@@ -105,6 +105,7 @@ pub fn Session.choose(mut s: Session, slot: u64, explicit: bool) {
     s.state.focus(slot)
     s.raise_slot = s.state.focused
     s.warp = explicit
+    s.transient.focus_until = s.now + 350
 }
 
 pub fn Session.show(mut s: Session, id: u64, target: u64, cycle: bool, explicit: bool) fails { Problem } {

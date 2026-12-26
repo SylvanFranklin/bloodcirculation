@@ -166,8 +166,10 @@ pub fn State.validate(s: State) fails { Problem } {
     }
     let seen: Set<u64> = Set.new()
     let visible: Set<u64> = Set.new()
+    let monitors: Set<str> = Set.new()
     for l in s.lanes {
-        if l.active > LAST_DESK || l.previous > LAST_DESK ||
+        if l.id.is_empty() || !monitors.insert(l.id.clone()) || l.active > LAST_DESK || l.previous > LAST_DESK ||
+           (l.active != 0 && !s.desks[l.active].enabled) ||
            (l.active != 0 && !visible.insert(l.active)) { fail problem("invalid display lane") }
     }
     let tiles: Map<u64, u64> = Map.new()
@@ -183,11 +185,23 @@ pub fn State.validate(s: State) fails { Problem } {
             !s.desks[c.desk].enabled || !c.frame.valid() || s.model.slot_for(c.window) != c.slot {
             fail problem("invalid client ownership")
         }
+        if c.window.app.pid <= 0 || c.window.window_id == 0 || c.bundle.len() > 1024 ||
+            c.rule.home > LAST_LETTER || c.opened > 9007199254740991 || c.refused > 9007199254740991 ||
+            c.honored > 9007199254740991 || c.minimum.width < 0 || c.minimum.height < 0 ||
+            c.minimum.width > 2147483647 || c.minimum.height > 2147483647 ||
+            (c.target != empty_rect() && !c.target.valid()) || (c.floating != empty_rect() && !c.floating.valid()) {
+            fail problem("invalid client geometry or identity")
+        }
         if c.mode == .Tile {
             if tiles.remove(c.slot) != .Some(c.desk) { fail problem("tile missing from its split") }
         } else if tiles.contains(c.slot) { fail problem("untiled client in split tree") }
         if (c.mode == .Scratch) != s.scratch.contains(c.slot) { fail problem("inconsistent scratchpad") }
     }
+    let ordered: Set<u64> = Set.new()
+    for slot in s.scratch { if !seen.contains(slot) || !ordered.insert(slot) { fail problem("invalid scratchpad order") } }
+    let recent: Set<u64> = Set.new()
+    for slot in s.mru { if !seen.contains(slot) || !recent.insert(slot) { fail problem("invalid focus history") } }
+    if s.focused != 0 && !seen.contains(s.focused) { fail problem("invalid focused slot") }
     if tiles.len() != 0 || s.model.workspace.slots.len() != s.clients.len() { fail problem("orphan slot") }
 }
 
@@ -195,6 +209,9 @@ pub struct Session {
     pub state: State = State {}
     pub config: Config = Config {}
     pub screens: Vec<Screen> = []
+    pub transient: Transients = Transients {}
+    pub memory: Memory = Memory {}
+    pub recalls: Vec<Recall> = []
     pub evidence: Evidence = Evidence {}
     pub started: u64 = 0
     pub now: u64 = 0

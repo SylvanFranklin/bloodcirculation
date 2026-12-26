@@ -4,6 +4,12 @@ pub fn Session.float_window(mut s: Session, slot: u64, pin: bool) fails { Proble
     let .Some(i) = s.state.index(slot) else { fail problem("focused window is unavailable") }
     let id = s.state.clients[i].desk
     let mode = s.state.clients[i].mode
+    if mode == .Pin && !s.state.shown(id) {
+        let active = s.state.active()
+        s.require_desk(active)?
+        s.state.clients[i].desk = active
+        id = active
+    }
     if mode == .Scratch {
         let _ = s.relocate(slot, id, true)?
         if !pin { return }

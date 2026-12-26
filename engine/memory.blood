@@ -1,0 +1,241 @@
+namespace bloodcirculation
+
+// This is the only on-disk format permitted to store window metadata.
+// Keep identities out of State, the journal, screenshots and all CLI results.
+@derive(std.Json, Eq)
+pub struct PlacementMemory {
+    pub workspace: Address
+    pub frame: Rect
+    pub floating: bool = false
+    pub pinned: bool = false
+    pub neighbors: Vec<BranchMemory> = []
+    @std.Json(omit_empty)
+    pub title: Option<str> = .None
+    @std.Json(omit_empty)
+    pub document: Option<str> = .None
+}
+
+@derive(std.Json, Eq)
+pub struct BranchMemory {
+    pub vertical: bool
+    pub before: bool
+    pub share: i64
+    pub bundle: str
+}
+
+@derive(std.Json)
+pub struct AppMemory {
+    pub updated_at: u64
+    pub windows: Vec<PlacementMemory>
+}
+
+@derive(std.Json)
+pub struct Memory {
+    pub apps: Map<str, AppMemory> = Map.new()
+    pub returning: Vec<str> = []
+}
+
+pub struct Recall {
+    pub app: App
+    pub until: u64
+    pub claimed: Vec<u64> = []
+}
+
+pub fn Memory.valid(m: Memory) -> bool {
+    if m.apps.len() > 128 || m.returning.len() > 128 { return false }
+    for key in m.apps.keys_view() {
+        if key.is_empty() || key.len() > 255 { return false }
+        let .Some(app) = m.apps.get_view(key) else { return false }
+        if app.windows.len() > 32 { return false }
+        for w in app.windows {
+            if !w.frame.valid() || w.neighbors.len() > 16 { return false }
+            if w.title is .Some(t) && t.len() > 2048 { return false }
+            if w.document is .Some(t) && t.len() > 4096 { return false }
+            for b in w.neighbors {
+                if b.share < 1 || b.share >= 10000 || b.bundle.len() > 255 { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn limited(value: Option<str>, count: u64) -> Option<str> {
+    let .Some(text) = value else { return .None }
+    if text.is_empty() { return .None }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < text.len() && n < count {
+        at += std.text.decode_char(text, at).len
+        n += 1
+    }
+    .Some(text[0..at].clone())
+}
+
+priv fn title_tokens(text: str) -> Vec<str> {
+    let tokens: Vec<str> = []
+    let word = ""
+    for c in std.text.lower(text).chars() {
+        if (c >= 'a' && c <= 'z') || c > 255 || (c >= '0' && c <= '9' && !word.is_empty()) {
+            if c != 8211 && c != 8212 { word.push_scalar(c); continue }
+        }
+        if word.len() > 1 { tokens.push(word.clone()) }
+        word = ""
+    }
+    if word.len() > 1 { tokens.push(word) }
+    tokens.retain { t => t != "google" && t != "chrome" && t != "safari" && t != "finder" &&
+                         t != "terminal" && t != "ghostty" && t != "window" && t != "untitled" }
+    tokens
+}
+
+priv fn match_score(old: PlacementMemory, w: Reading) -> i64 {
+    if w.document is .Some(doc) && !doc.trim().is_empty() && old.document == w.document { return 100000 }
+    if old.title is .Some(t) && w.title is .Some(name) && !name.trim().is_empty() {
+        if std.text.lower(t.trim()) == std.text.lower(name.trim()) { return 90000 }
+        let a = title_tokens(t)
+        let b = title_tokens(name)
+        let same: i64 = 0
+        for token in a { if b.contains(token) { same += 1 } }
+        if same > 0 {
+            let similarity = 2000 * same / (a.len() + b.len()).to_i64()
+            if similarity >= 500 { return 70000 + similarity }
+        }
+    }
+    let delta = (w.frame.width - old.frame.width).abs() + (w.frame.height - old.frame.height).abs()
+    if w.frame.near(old.frame, 8) {
+        return 50000 - delta - (w.frame.x - old.frame.x).abs() - (w.frame.y - old.frame.y).abs()
+    }
+    if (w.frame.width - old.frame.width).abs() <= 8 && (w.frame.height - old.frame.height).abs() <= 8 {
+        return 30000 - delta
+    }
+    1
+}
+
+priv fn remember_neighbors(state: State, c: Client) -> Vec<BranchMemory> {
+    let out: Vec<BranchMemory> = []
+    let .Some(d) = state.desks.get_view(c.desk) else { return out }
+    let i = d.tree.find(c.slot)
+    while i != 0 && out.len() < 16 {
+        let node = d.tree.nodes[i]
+        let p = node.parent
+        let other = if node.next != 0 { node.next } else { d.tree.previous(i) }
+        if other != 0 {
+            while d.tree.nodes[other].first != 0 { other = d.tree.nodes[other].first }
+            if state.index(d.tree.nodes[other].slot) is .Some(k) {
+                let share = std.num.clamp(node.weight * 10000 / d.tree.weight(p), 1, 9999)
+                out.push(BranchMemory { vertical: d.tree.nodes[p].vertical, before: node.next != 0,
+                                        share, bundle: state.clients[k].bundle.clone() })
+            }
+        }
+        i = p
+    }
+    out
+}
+
+pub fn Session.snapshot_memory(mut s: Session, scan: Survey, stamp: u64) -> bool {
+    let changed = false
+    let seen: Set<str> = Set.new()
+    for app in scan.apps {
+        if app.status != "complete" || app.bundle.is_empty() || app.bundle.len() > 255 ||
+            !seen.insert(app.bundle.clone()) { continue }
+        let members: Vec<u64> = []
+        for i in 0..s.state.clients.len() {
+            let .Some(c) = s.state.clients.get_view(i) else { continue }
+            if c.bundle == app.bundle && c.mode != .Scratch { members.push(i) }
+        }
+        if members.is_empty() { continue }
+        members.sort_by { i, j => std.Ord.cmp(s.state.clients[i].window.window_id, s.state.clients[j].window.window_id) }
+        let windows: Vec<PlacementMemory> = []
+        let returning = false
+        for i in members {
+            let .Some(c) = s.state.clients.get_view(i) else { continue }
+            if c.moved { returning = true }
+            let frame = if c.target.valid() { c.target } else { c.frame }
+            let w = PlacementMemory { workspace: address(c.desk), frame, floating: c.mode != .Tile, pinned: c.mode == .Pin }
+            if c.mode == .Tile { w.neighbors = remember_neighbors(s.state, c) }
+            if members.len() > 1 && scan.reading(c.window) is .Some(r) {
+                w.document = limited(r.document, 1024)
+                w.title = limited(r.title, 512)
+            }
+            windows.push(w)
+            if windows.len() == 32 { break }
+        }
+        if returning && !s.memory.returning.contains(app.bundle) {
+            s.memory.returning.push(app.bundle.clone())
+            changed = true
+        }
+        if s.memory.apps.get_view(app.bundle) is .Some(prior) && prior.windows == windows { continue }
+        s.memory.apps.insert(app.bundle.clone(), AppMemory { updated_at: stamp, windows })
+        changed = true
+    }
+    while s.memory.apps.len() > 128 {
+        let oldest = std.u64.MAX
+        let victim = ""
+        for name in s.memory.apps.keys_view() {
+            if s.memory.apps.get_view(name) is .Some(a) && a.updated_at <= oldest {
+                oldest = a.updated_at
+                victim = name.clone()
+            }
+        }
+        let _ = s.memory.apps.remove(victim)
+        s.memory.returning.retain { id => id != victim }
+    }
+    changed
+}
+
+priv fn allow_recall(s: Session, sample: Sample, old: AppMemory) -> bool {
+    let key = sample.bundle.clone()
+    if s.now <= s.started + 60000 || s.memory.returning.contains(key) { return true }
+    if s.transient.departing.lookup(key) is .Some(at) && s.now <= at + 30000 { return true }
+    for c in s.state.clients { if c.bundle == key && c.window.app != sample.id { return true } }
+    if sample.windows.len() >= 2 && old.windows.len() >= 2 {
+        for a in old.windows { if a.workspace != old.windows[0].workspace { return true } }
+    }
+    false
+}
+
+pub fn Session.recall(mut s: Session, scan: Survey, events: [Decision]) -> Map<Window, PlacementMemory> {
+    let result: Map<Window, PlacementMemory> = Map.new()
+    if s.memory.apps.len() == 0 { return result }
+    let fresh: Set<Window> = Set.new()
+    for event in events {
+        if event is .WindowInserted { window, .. } { let _ = fresh.insert(window) }
+    }
+    if fresh.len() == 0 { return result }
+    for app in scan.apps {
+        let .Some(old) = s.memory.apps.get_view(app.bundle) else { continue }
+        let pending: Vec<u64> = []
+        for j in 0..app.windows.len() {
+            if fresh.contains(app.windows[j].id) { pending.push(j) }
+        }
+        if pending.is_empty() { continue }
+        let idx = s.recalls.find_index { item => item.app == app.id } ?? s.recalls.len()
+        if idx == s.recalls.len() {
+            let eligible = allow_recall(s, app, old)
+            s.recalls.push(Recall { app: app.id, until: if eligible { s.now + 60000 } else { 0 } })
+        }
+        if s.recalls[idx].until == 0 || s.now > s.recalls[idx].until { continue }
+        pending.sort_by { i, j => std.Ord.cmp(app.windows[i].id.window_id, app.windows[j].id.window_id) }
+        // Globally best pair first, so an early creation-order fallback cannot
+        // consume a later window's exact document match.
+        while !pending.is_empty() {
+            let best: i64 = 0
+            let wi: u64 = 0
+            let mi: u64 = 0
+            for p in 0..pending.len() {
+                let .Some(w) = app.windows.get_view(pending[p]) else { continue }
+                let rule = s.config.disposition(app.bundle, w.title, w.resizable, false)
+                for j in 0..old.windows.len() {
+                    if s.recalls[idx].claimed.contains(j) { continue }
+                    if rule.home != 0 && old.windows[j].workspace.id != rule.home { continue }
+                    let score = match_score(old.windows[j], w)
+                    if score > best { best = score; wi = p; mi = j }
+                }
+            }
+            if best == 0 { break }
+            result.insert(app.windows[pending[wi]].id, old.windows[mi].clone())
+            s.recalls[idx].claimed.push(mi)
+            let _ = pending.try_remove(wi)
+        }
+    }
+    result
+}

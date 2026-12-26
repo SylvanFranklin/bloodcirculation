@@ -1,0 +1,145 @@
+namespace bloodcirculation
+
+pub fn mock_window(pid: i32, wid: u32) -> Window {
+    Window { app: App { pid, launched_at: 1780000000000 }, window_id: wid }
+}
+
+pub fn mock_read(pid: i32, wid: u32) -> Reading {
+    Reading { id: mock_window(pid, wid), frame: rect(100, 220, 720, 620) }
+}
+
+pub fn desktop() -> Survey {
+    let a = mock_window(11, 101)
+    let b = mock_window(12, 102)
+    Survey { screens: test_screens(), apps: [
+        Sample { id: a.app, bundle: "com.example.Editor", focused: 101, windows: [mock_read(11, 101)] },
+        Sample { id: b.app, bundle: "com.example.Browser", focused: 102, windows: [mock_read(12, 102)] }
+    ], focused: .Some(a), frontmost: .Some(a.app) }
+}
+
+test "complete samples admit, unavailable hold, minimize reflows, terminated evicts" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 0)?
+    let events = s.ingest(scan)?
+    assert events.len() == 2 && s.state.focused == 1
+    assert s.state.clients[0].target.width == 720
+    s.state.validate()?
+    scan.apps[0].status = "unavailable"
+    scan.apps[0].windows.clear()
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [1, 2]
+    scan.apps[0].windows.push(mock_read(11, 101))
+    scan.apps[0].status = "complete"
+    scan.apps[0].windows[0].minimized = true
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [2] && s.state.focused == 2
+    assert s.state.clients[1].target.width == 1440
+    scan.apps[0].windows[0].minimized = false
+    let _ = s.ingest(scan)?
+    assert s.state.tiles(1) == [1, 2]
+    scan.apps.clear()
+    scan.complete = false
+    let _ = s.ingest(scan)?
+    assert s.state.clients.len() == 2
+    scan.complete = true
+    let _ = s.ingest(scan)?
+    assert s.state.clients.is_empty()
+    s.state.validate()?
+}
+
+test "an initial dialog routes without consuming the first tile, tabs preserve the split" {
+    let scan = desktop()
+    let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='route'\nworkspace=2")?
+    let s = new_session(move cfg, scan.screens, 0)?
+    scan.apps[0].windows[0].dialog = true
+    scan.apps[0].windows.push(mock_read(11, 103))
+    scan.apps[0].windows.push(mock_read(11, 104))
+    let _ = s.ingest(scan)?
+    assert s.state.clients[0].desk == 2 && s.state.clients[0].mode == .Float
+    assert s.state.clients[1].desk == 2 && s.state.clients[1].mode == .Tile
+    assert s.state.clients[2].desk == 1 && s.state.clients[2].mode == .Tile
+    s.act("switch 2")?
+    s.act("switch-target 2 --slot 2")?
+    s.act("fullscreen")?
+    let tree = s.state.desks[2].tree.clone()
+    s.record_targets()
+    scan.apps[0].windows[1].frame = s.state.clients[1].target
+    scan.apps[0].windows[1].id = mock_window(11, 105)
+    scan.apps[0].focused = 105
+    scan.focused = .Some(mock_window(11, 105))
+    let events = s.ingest(scan)?
+    assert events.len() == 1 && events[0] is .NativeTabReplaced { slot: 2, .. }
+    assert s.state.clients[1].window == mock_window(11, 105)
+    assert s.state.desks[2].tree == tree && s.state.desks[2].fullscreen && s.state.focused == 2
+    s.state.validate()?
+}
+
+test "detaching a native tab has priority over route, launch on switch is debounced" {
+    let scan = desktop()
+    let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\naction='route'\nworkspace=2\nwindows='all'\n[[workspaces]]\nworkspace='W'\nlaunch='com.example.Editor'")?
+    let s = new_session(move cfg, scan.screens, 0)?
+    s.act("switch W")?
+    assert s.launch_id == 33
+    let _ = s.ingest(scan)?
+    assert s.state.clients[0].desk == 33 && s.launch_id == 0
+    let source = s.state.clients[0].window
+    s.transient.pending_tab = .Some(Detach { source, target: 3, follow: true, until: 1000 })
+    scan.apps[0].windows.push(mock_read(11, 106))
+    let _ = s.ingest(scan)?
+    assert s.state.active() == 3 && s.state.focused == 3
+    assert s.state.clients[0].desk == 33 && s.state.clients[2].desk == 3
+    s.state.validate()?
+}
+
+test "private relaunch memory handles reverse creation order and title-free singletons" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 0)?
+    scan.apps[0].windows.push(mock_read(11, 103))
+    scan.apps[0].windows[0].document = .Some("record-a")
+    scan.apps[0].windows[1].document = .Some("record-b")
+    scan.apps[1].windows[0].title = .Some("singleton")
+    let _ = s.ingest(scan)?
+    s.act("move 2")?
+    s.act("float")?
+    assert s.snapshot_memory(scan, 10000)
+    assert !s.snapshot_memory(scan, 10001)
+    let encoded = std.json.encode(s.memory)
+    assert !encoded.contains("singleton") && encoded.contains("record-a")
+    assert !std.json.encode(s.state).contains("record-a")
+    assert !std.json.encode(scan.probe(1)).contains("record-a")
+    let m: Memory = std.json.decode(encoded)?
+    assert m.valid()
+    let restart = new_session(Config {}, scan.screens, 20000)?
+    restart.memory = move m
+    scan.apps[0].windows[0].document = .Some("record-b")
+    scan.apps[0].windows[1].document = .Some("record-a")
+    let _ = restart.ingest(scan)?
+    assert restart.state.clients[0].desk == 1 && restart.state.clients[0].mode == .Float
+    assert restart.state.clients[1].desk == 2
+    restart.state.validate()?
+}
+
+test "hide or close keeps the selected workspace even under a same-app focus transfer" {
+    let scan = desktop()
+    let s = new_session(Config {}, scan.screens, 0)?
+    scan.apps[0].windows.push(mock_read(11, 103))
+    let _ = s.ingest(scan)?
+    s.act("move 2")?
+    s.now = 2500
+    scan.focused = .Some(mock_window(11, 103))
+    let _ = s.ingest(scan)?
+    assert s.state.focused == 2
+    scan.apps[0].windows[1].minimized = true
+    scan.focused = .Some(mock_window(11, 101))
+    let _ = s.ingest(scan)?
+    assert s.state.active() == 1 && s.state.focused == 3
+    s.now += 1000
+    let _ = s.ingest(scan)?
+    assert s.state.active() == 1
+    scan.focused = .Some(mock_window(12, 102))
+    let _ = s.ingest(scan)?
+    scan.focused = .Some(mock_window(11, 101))
+    let _ = s.ingest(scan)?
+    assert s.state.active() == 2 && s.state.focused == 1
+    s.state.validate()?
+}

@@ -1,0 +1,176 @@
+namespace bloodcirculation
+
+// Only the private AX input and local placement memory have title/document
+// fields. Convert to Observation before exposing any probe, event or diagnostic.
+@derive(std.Json)
+pub struct Reading {
+    pub id: Window
+    pub frame: Rect
+    pub resizable: bool = true
+    pub dialog: bool = false
+    pub modal: bool = false
+    pub layer: i64 = 0
+    pub minimized: bool = false
+    pub hidden: bool = false
+    pub fullscreen: bool = false
+    pub inactive: bool = false
+    pub title: Option<str> = .None
+    pub document: Option<str> = .None
+}
+
+pub fn Reading.suspended(w: Reading) -> bool { w.hidden || w.minimized || w.fullscreen || w.inactive }
+
+@derive(std.Json)
+pub struct Sample {
+    pub id: App
+    pub bundle: str
+    pub status: str = "complete"
+    pub focused: u32 = 0
+    pub windows: Vec<Reading> = []
+}
+
+@derive(std.Json)
+pub struct Survey {
+    pub screens: Vec<Screen>
+    pub apps: Vec<Sample> = []
+    pub frontmost: Option<App> = .None
+    pub focused: Option<Window> = .None
+    pub mouse_down: bool = false
+    pub overview: bool = false
+    pub complete: bool = true
+    pub order: Vec<u32> = []
+}
+
+pub fn Survey.sample(scan: Survey, app: App) -> Option<u64> {
+    scan.apps.find_index { a => a.id == app }
+}
+
+pub fn Survey.reading(scan: Survey, w: Window) -> Option<Reading> {
+    let .Some(i) = scan.sample(w.app) else { return .None }
+    scan.apps[i].windows.find { r => r.id == w }
+}
+
+pub fn Reading.observed(r: Reading) -> Observed {
+    Observed { id: r.id, frame: r.frame, resizable: r.resizable && !r.dialog }
+}
+
+pub fn Survey.probe(scan: Survey, cycle: u64) -> Observation {
+    let obs = Observation { cycle, mouse_down: scan.mouse_down, applications: [] }
+    for a in scan.apps {
+        if a.status == "unavailable" {
+            obs.applications.push(.Unavailable { app: a.id, error: "Accessibility observation unavailable" })
+        } else if a.status == "terminated" {
+            obs.applications.push(.Terminated(a.id))
+        } else {
+            let windows: Vec<Observed> = []
+            let focused: Option<Window> = .None
+            for r in a.windows {
+                if !r.suspended() && r.layer == 0 && r.frame.valid() &&
+                    screen_at(scan.screens, r.frame.cx(), r.frame.cy()).is_some() {
+                    windows.push(r.observed())
+                    if a.focused == r.id.window_id { focused = .Some(r.id) }
+                }
+            }
+            if !windows.is_empty() {
+                let app = Application { id: a.id, bundle_id: a.bundle.clone() }
+                obs.applications.push(.Complete { app, focused, windows })
+            }
+        }
+    }
+    obs
+}
+
+@derive(Copy)
+pub struct Detach {
+    pub source: Window
+    pub target: u64
+    pub follow: bool
+    pub until: u64
+}
+
+pub struct Transients {
+    pub handoff: Map<Window, u64> = Map.new()
+    pub departing: Map<str, u64> = Map.new()
+    pub pending_tab: Option<Detach> = .None
+    pub detached: Option<Window> = .None
+    pub external: Option<Window> = .None
+    pub focus_until: u64 = 0
+    pub cycle: u64 = 0
+}
+
+priv fn pending_handoff(mut s: Session, sample: Sample, w: Reading) -> bool {
+    // A routed new window coinciding with an existing live tile may be
+    // the incoming half of a tab switch. Give the outgoing half time to go.
+    for c in s.state.clients {
+        if c.window.app != sample.id || c.mode != .Tile || c.window == w.id { continue }
+        if !s.evidence.matches(c.slot, w.frame, 2) { continue }
+        for old in sample.windows {
+            if old.id == c.window && old.frame.near(w.frame, 2) {
+                let since = s.transient.handoff.get(w.id) ?? s.now
+                s.transient.handoff.insert(w.id, since)
+                return s.now < since + 1000
+            }
+        }
+    }
+    false
+}
+
+priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
+    let windows: Vec<Observed> = []
+    for w in sample.windows {
+        if w.layer != 0 || !w.frame.valid() || w.id.app != sample.id { continue }
+        let existing = s.state.physical(w.id)
+        let tiled = if existing is .Some(i) { s.state.clients[i].mode == .Tile } else { false }
+        let policy = s.config.disposition(sample.bundle, w.title, w.resizable && !w.dialog, tiled)
+        if policy.ignored { continue }
+        if existing.is_none() {
+            if w.suspended() { continue }
+            let center = screen_at(s.screens, w.frame.cx(), w.frame.cy())
+            if center.is_none() && !w.modal && !w.frame.visible_on(s.area(s.state.active())) {
+                // A newly relaunched app may reopen at a saved parking corner.
+                let corner = false
+                for display in s.screens {
+                    let r = display.display.frame
+                    if ((w.frame.x - r.right() + 1).abs() <= 1 || (w.frame.right() - r.x - 1).abs() <= 1) &&
+                        w.frame.y <= r.bottom() + 2 && w.frame.y >= r.y { corner = true }
+                }
+                if !corner { continue }
+            }
+            if s.transient.pending_tab is .Some(tab) && tab.source.app == w.id.app &&
+                s.transient.detached.is_none() && !w.dialog {
+                s.transient.detached = .Some(w.id)
+            } else if policy.home != 0 && pending_handoff(mut s, sample, w) { continue }
+        }
+        windows.push(w.observed())
+    }
+    windows
+}
+
+pub fn Session.observe(mut s: Session, scan: Survey) -> Observation {
+    s.transient.cycle += 1
+    if s.transient.pending_tab is .Some(tab) && s.now > tab.until { s.transient.pending_tab = .None }
+    s.transient.detached = .None
+    let obs = Observation { cycle: s.transient.cycle, mouse_down: scan.mouse_down, applications: [] }
+    let included: Set<App> = Set.new()
+    for sample in scan.apps {
+        if !included.insert(sample.id) { continue }
+        if sample.status == "terminated" {
+            obs.applications.push(.Terminated(sample.id))
+        } else if sample.status != "complete" {
+            obs.applications.push(.Unavailable { app: sample.id, error: "Accessibility observation unavailable" })
+        } else {
+            let windows = live_windows(mut s, sample)
+            let app = Application { id: sample.id, bundle_id: sample.bundle.clone() }
+            let focused: Option<Window> = if sample.focused != 0 {
+                .Some(Window { app: sample.id, window_id: sample.focused })
+            } else { .None }
+            obs.applications.push(.Complete { app, focused, windows })
+        }
+    }
+    if scan.complete {
+        for c in s.state.clients {
+            if included.insert(c.window.app) { obs.applications.push(.Terminated(c.window.app)) }
+        }
+    }
+    obs
+}
