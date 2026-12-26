@@ -76,3 +76,15 @@ test "mixed edits preserve complete, exclusive coverage and valid links" {
         if !t.empty() { assert sum == area.width * area.height }
     }
 }
+
+test "dense previews partition the canvas while physical frames keep their minimum" {
+    let area = rect(0, 0, 1500, 1100)
+    let t = Layout {}
+    for i in 1..=64 { t.insert(i, i - 1, true, area) }
+    let cells = t.previews(area, false)
+    let sum: i64 = 0
+    for r in cells { sum += r.width * r.height }
+    assert cells.len() == 64 && sum == area.width * area.height
+    for item in t.frames(area, Spacing {}, false) { assert item.value.valid() }
+    assert t.previews(area, true) == Vec.filled(64, area)
+}

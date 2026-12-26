@@ -48,19 +48,18 @@ pub fn State.window(s: State, slot: u64) -> Option<Window> {
     .None
 }
 
-pub fn Session.summary(s: Session, id: u64) -> DisplaySummary {
+pub fn Session.summary(s: Session, id: u64, preview: Rect) -> DisplaySummary {
     let screen = s.monitor(id)
     let display = s.screens[screen].display.clone()
     let full = s.state.desks[id].fullscreen
     let axis = if s.state.desks[id].tree.vertical() { "vertical" } else { "horizontal" }
-    let preview = rect(0, 0, 1500, 1100)
     let out = DisplaySummary { id: display.id.clone(), name: display.name.clone(), frame: display.frame,
                                workspace: address(id), axis, fullscreen_layout: full }
     let tree = s.state.desks[id].tree.clone()
     for c in s.state.clients {
         if c.desk == id && c.suspended && c.mode == .Tile { let _ = tree.remove(c.slot, s.dwindle(), preview) }
     }
-    for item in tree.frames(preview, Spacing {}, full) { out.layout.push(item.value) }
+    out.layout = tree.previews(preview, full)
     out
 }
 
@@ -84,7 +83,7 @@ pub fn Station.debug(st: Station) -> DebugState {
         }
         if id == 0 { continue }
         state.active_workspaces.push(address(id))
-        state.displays.push(s.summary(id))
+        state.displays.push(s.summary(id, rect(0, 0, 1500, 1100)))
         for p in s.projection(id) {
             if s.state.index(p.key) is .Some(i) {
                 state.tiles.push(TileSummary { window: s.state.clients[i].window, workspace: address(id), frame: p.value })

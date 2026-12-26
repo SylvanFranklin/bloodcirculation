@@ -116,19 +116,22 @@ NSView *BCHUDView(NSNumber *display, NSNumber *target) {
     NSArray *cards = BCCards(display,YES);
     if (!cards.count) return nil;
     BOOL layouts = [BCState[@"prefs"][@"hud_style"] isEqual:@"layouts"];
-    CGFloat maxWidth = MAX(120,NSWidth(BCScreenArea(display))-44);
+    NSRect screen = BCScreenArea(display);
+    BOOL portrait = NSHeight(screen) > NSWidth(screen);
+    CGFloat previewWidth = portrait ? 44 : 62;
+    CGFloat maxWidth = MAX(120,NSWidth(screen)-44);
     CGFloat desired = 12;
-    for (BCDict card in cards) desired += 42 + ([card[@"slots"] count] ? (layouts ? 62 : 26*MIN(4,[card[@"slots"] count])) : 0);
+    for (BCDict card in cards) desired += 42 + ([card[@"slots"] count] ? (layouts ? previewWidth : 26*MIN(4,[card[@"slots"] count])) : 0);
     BOOL compact = desired > maxWidth;
     CGFloat w = compact ? MIN(42,(maxWidth-12)/cards.count) : 0;
-    CGFloat h = layouts && !compact ? 68 : 54;
+    CGFloat h = layouts && !compact ? (portrait ? 86 : 68) : 54;
     BCHUD *hud = [[BCHUD alloc] initWithFrame:NSMakeRect(0,0,compact ? w*cards.count+12 : desired,h)];
     CGFloat x = 6;
     NSMutableArray *items = [NSMutableArray array], *icons = [NSMutableArray array];
     for (BCDict card in cards) {
         NSArray *slots = card[@"slots"];
         if ([card[@"visible"] boolValue] && !target) target = card[@"id"];
-        if (!compact) w = 42 + (slots.count ? (layouts ? 62 : 26*MIN(4,slots.count)) : 0);
+        if (!compact) w = 42 + (slots.count ? (layouts ? previewWidth : 26*MIN(4,slots.count)) : 0);
         NSRect rect = NSMakeRect(x,6,w,h-12);
         NSArray *tiles = @[];
         if (!compact && layouts && slots.count && [card[@"layout"] count]) {

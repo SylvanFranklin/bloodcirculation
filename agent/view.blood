@@ -82,8 +82,10 @@ pub fn Agent.view(a: Agent) -> Presentation {
     for d in 0..s.screens.len() {
         let empty = true
         let order = s.ordered(d, false)
+        let area = s.screens[d].display.frame
+        let canvas = if area.height > area.width { rect(0, 0, 1100, 1500) } else { rect(0, 0, 1500, 1100) }
         for id in order {
-            let summary = s.summary(id)
+            let summary = s.summary(id, canvas)
             let visible = s.state.lanes[d].active == id
             let occupied = s.state.occupied(id)
             let first_empty = !occupied && empty

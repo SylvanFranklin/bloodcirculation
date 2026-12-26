@@ -70,3 +70,19 @@ pub fn Layout.frames(t: Layout, area: Rect, spacing: Spacing, full: bool) -> Vec
     }
     out
 }
+
+// Previews are a partition of a fixed drawing surface. Very deep splits
+// can consume a fraction of a pixel. Only real AX frames need a minimum
+// of one point, otherwise adjacent miniature cells would overlap.
+pub fn Layout.previews(t: Layout, canvas: Rect, full: bool) -> Vec<Rect> {
+    if t.empty() { return [] }
+    if full { return Vec.filled(t.count(), canvas) }
+    let cells = t.cells(canvas)
+    let out: Vec<Rect> = []
+    let node = t.nodes[0].first
+    while node != 0 {
+        if t.nodes[node].slot != 0 { out.push(cells[node]) }
+        node = t.following(node)
+    }
+    out
+}
