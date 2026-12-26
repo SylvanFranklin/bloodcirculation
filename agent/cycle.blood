@@ -113,8 +113,8 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
     let was = a.st.session.state.active()
     let revisions = a.st.session.state.revision
     let writes = a.st.backend.writes
-    let events = a.st.observe()?
-    for event in events {
+    let tick = a.st.advance(!interactive, !interactive)?
+    for event in tick.events {
         if event is .WindowInserted { slot, window } && a.st.session.state.index(slot) is .Some(i) {
             let c = a.st.session.state.clients[i]
             if c.source == "recall" {
@@ -132,10 +132,7 @@ pub fn Agent.cycle(mut a: Agent, interactive: bool) needs { Bridge, Files } fail
         }
         recall.until = 0
     }
-    if a.st.backend.scan.mouse_down { a.next_survey = now + 120; return }
-    if !interactive && Bridge.pending() != 0 { a.next_survey = now + 50; return }
-    a.st.present(false)?
-    a.st.focus()?
+    if tick.retry_ms != 0 { a.next_survey = now + tick.retry_ms; return }
     let changed = a.st.session.dirty || revisions != a.st.session.state.revision || a.st.backend.writes != writes
     a.st.session.persist(a.st.dir)?
     if changed {

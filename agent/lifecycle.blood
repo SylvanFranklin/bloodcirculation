@@ -144,6 +144,7 @@ pub fn Agent.disable(mut a: Agent) needs { Bridge } {
     if a.st.backend.live { let _ = try native("disable", "") }
     a.hotkeys = false
     a.st.session.transient.pending_tab = .None
+    a.st.stable = .None
     a.st.session.launch_id = 0
 }
 

@@ -17,9 +17,11 @@ pub struct Station {
     pub defer_heal: u64 = 0
     pub produced: u64 = 0
     pub failures: u64 = 0
+    pub stable: Option<Settled> = .None
 }
 
 pub fn Station.observe(mut st: Station) -> Vec<Decision> needs { Files } fails { Problem } {
+    st.stable = .None
     if st.backend.scan.sleeping || st.backend.scan.overview { return [] }
     if st.backend.scan.screens != st.session.screens {
         st.defer_heal = st.session.now + 2000
@@ -87,6 +89,7 @@ priv fn rollback(mut st: Station, move old: Checkpoint) {
 }
 
 pub fn Station.finish(mut st: Station, move old: Checkpoint) needs { Bridge, Files } fails { Problem } {
+    st.stable = .None
     let outcome = try {
         st.session.state.validate()?
         st.present(true)?

@@ -152,3 +152,47 @@ test "repeated background restores are reparked then exempted, deliberate summon
         st.session.state.validate()?
     }
 }
+
+test "settled passes require exact observations, completed writes and stable configuration" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-idle")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let st = simulated(dir, desktop(), Config {})?
+        let _ = st.advance(true, false)?
+        st.session.persist(dir)?
+        let _ = st.advance(true, false)?
+        assert st.stable.is_some()
+        let writes = st.backend.writes
+        let tick = st.advance(true, false)?
+        assert tick.events.is_empty() && st.session.transient.cycle == 4
+        assert st.backend.writes == writes && st.produced == 3
+        st.backend.scan.focused = .Some(mock_window(12, 102))
+        let _ = st.advance(true, false)?
+        assert st.session.state.focused == 2 && st.stable.is_none()
+        st.session.persist(dir)?
+        let _ = st.advance(true, false)?
+        assert st.stable.is_some()
+        st.backend.scan.apps[1].windows[0].frame.x += 100
+        st.backend.blocked.push(mock_window(12, 102))
+        let _ = st.advance(true, false)?
+        assert st.stable.is_none() && st.failures == 1
+        st.backend.blocked.clear()
+        let _ = st.advance(true, false)?
+        assert st.backend.writes == writes + 2 && st.failures == 1
+        let _ = st.advance(true, false)?
+        assert st.stable.is_some()
+        st.session.config = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Browser'\naction='float'\ntitle_contains='Test'\n")?
+        st.session.touch()
+        let _ = st.advance(true, false)?
+        assert st.stable.is_none()
+        st.session.persist(dir)?
+        let _ = st.advance(true, false)?
+        st.backend.scan.apps[1].windows[0].title = .Some("Test")
+        let _ = st.advance(true, false)?
+        assert st.session.state.clients[1].mode == .Float
+        st.backend.scan.mouse_down = true
+        let held = st.advance(true, false)?
+        assert held.retry_ms > 0 && st.stable.is_none()
+    }
+}

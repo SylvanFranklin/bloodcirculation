@@ -41,9 +41,7 @@ priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>)
     st.backend.refresh(false)?
     st.session.now += 1
     let writes = st.backend.writes
-    let _ = st.observe()?
-    st.present(false)?
-    st.focus()?
+    let _ = st.advance(true, false)?
     if writes != st.backend.writes {
         for app in st.backend.scan.apps { for w in app.windows { server.insert(w.id, w.frame) } }
     }

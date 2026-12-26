@@ -2,7 +2,7 @@ namespace bloodcirculation
 
 // Only the private AX input and local placement memory have title/document
 // fields. Convert to Observation before exposing any probe, event or diagnostic.
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Reading {
     pub id: Window
     pub frame: Rect
@@ -21,7 +21,7 @@ pub struct Reading {
 
 pub fn Reading.suspended(w: Reading) -> bool { w.hidden || w.minimized || w.fullscreen || w.inactive }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Sample {
     pub id: App
     pub bundle: str
@@ -31,7 +31,7 @@ pub struct Sample {
     pub windows: Vec<Reading> = []
 }
 
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Survey {
     pub screens: Vec<Screen>
     pub apps: Vec<Sample> = []

@@ -3,7 +3,7 @@ namespace bloodcirculation
 // Raw title-button state from Accessibility. 0 = absent, 1 = disabled,
 // 2 = enabled. Presence and enabledness have different meanings for regular
 // applications, accessory popups and modal panels.
-@derive(std.Json)
+@derive(std.Json, Eq)
 pub struct Traits {
     pub subrole: str
     pub accessory: bool = false

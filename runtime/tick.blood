@@ -1,0 +1,64 @@
+namespace bloodcirculation
+
+pub struct Tick {
+    pub events: Vec<Decision> = []
+    pub retry_ms: u64 = 0
+}
+
+// Keep one private sample in memory. No hashes or identity-only shortcuts:
+// a title update can change the matching rule even at identical bounds.
+pub struct Settled {
+    pub sample: Survey
+    pub parked: Vec<Parked>
+    pub revision: u64
+    pub writes: u64
+}
+
+priv fn quiet(st: Station) -> bool {
+    st.backend.scan.complete && !st.backend.scan.mouse_down && !st.backend.scan.sleeping &&
+        !st.backend.scan.overview && !st.session.dirty && st.session.raise_slot == 0 && !st.session.warp &&
+        st.session.now >= st.defer_heal && st.session.now >= st.session.transient.focus_until &&
+        st.session.transient.pending_tab.is_none() && st.session.transient.handoff.len() == 0
+}
+
+priv fn unchanged(st: Station) -> bool {
+    let .Some(old) = st.stable else { return false }
+    old.revision == st.session.state.revision && old.writes == st.backend.writes &&
+        quiet(st) && old.parked == st.ledger.entries && old.sample == st.backend.scan
+}
+
+priv fn idle_allowed(st: Station) -> bool {
+    if !quiet(st) { return false }
+    // A second identical observation can complete a native tab switch,
+    // release an orphan or age out an app's resistance to parking.
+    for slot in st.session.state.model.workspace.slots {
+        if slot.binding is .Unresolved { .. } { return false }
+    }
+    for entry in st.ledger.entries {
+        let .Some(i) = st.session.state.physical(entry.key) else { return false }
+        if st.session.state.clients[i].refused != 0 { return false }
+    }
+    true
+}
+
+// Always refresh the desktop before calling. Foreground retile and tab
+// detachment bypass reuse. A queued command can interrupt a background pass
+// after observation, but never in the middle of a reveal / park transaction.
+pub fn Station.advance(mut st: Station, reuse: bool, preemptible: bool) -> Tick needs { Bridge, Files } fails { Problem } {
+    if reuse && unchanged(st) {
+        st.session.transient.cycle += 1
+        st.produced += 1
+        return Tick {}
+    }
+    let writes = st.backend.writes
+    let tick = Tick { events: st.observe()? }
+    if st.backend.scan.mouse_down { tick.retry_ms = 120; return tick }
+    if preemptible && Bridge.pending() != 0 { tick.retry_ms = 50; return tick }
+    st.present(false)?
+    st.focus()?
+    if reuse && writes == st.backend.writes && idle_allowed(st) {
+        st.stable = .Some(Settled { sample: st.backend.scan.clone(), parked: st.ledger.entries.clone(),
+                                    revision: st.session.state.revision, writes })
+    }
+    tick
+}
