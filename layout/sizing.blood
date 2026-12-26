@@ -1,0 +1,198 @@
+namespace bloodcirculation
+
+// Requirements travel up the tree. An axis split adds its children's
+// minimums along the split and takes the maximum on the other dimension.
+pub fn Layout.requirements(t: Layout, known: Map<u64, Rect>) -> Vec<Rect> {
+    let limits = Vec.filled(t.nodes.len(), empty_rect())
+    if t.empty() { return limits }
+    let order: Vec<u64> = []
+    let i = t.nodes[0].first
+    while i != 0 {
+        order.push(i)
+        i = t.following(i)
+    }
+    order.reverse()
+    for idx in order {
+        let node = t.nodes[idx]
+        if node.slot != 0 {
+            let size = known.get(node.slot) ?? empty_rect()
+            limits[idx] = rect(0, 0, std.num.max(50, size.width), std.num.max(50, size.height))
+        }
+        let child = limits[idx]
+        let p = node.parent
+        if t.nodes[p].vertical {
+            limits[p].height += child.height
+            limits[p].width = std.num.max(child.width, limits[p].width)
+        } else {
+            limits[p].width += child.width
+            limits[p].height = std.num.max(child.height, limits[p].height)
+        }
+    }
+    limits
+}
+
+priv fn adjust_pair(mut t: Layout, i: u64, other: u64, delta: i64, frames: [Rect], limits: [Rect]) -> bool {
+    if i == 0 || other == 0 { return false }
+    let p = t.nodes[i].parent
+    let v = t.nodes[p].vertical
+    let span = frames[i].extent(v)
+    let total = span + frames[other].extent(v)
+    let lo = limits[i].extent(v)
+    let hi = total - limits[other].extent(v)
+    if hi < lo { return false }
+    let next = std.num.clamp(span + delta, lo, hi)
+    if next == span { return false }
+    let child = t.nodes[p].first
+    while child != 0 {
+        t.nodes[child].weight = std.num.max(1, frames[child].extent(v))
+        child = t.nodes[child].next
+    }
+    t.nodes[i].weight = next
+    t.nodes[other].weight = total - next
+    true
+}
+
+priv fn set_pixels(mut t: Layout, indices: [u64], sizes: [i64], frames: [Rect], v: bool) -> bool {
+    let changed = false
+    for j in 0..indices.len {
+        if frames[indices[j]].extent(v) != sizes[j] { changed = true; break }
+    }
+    if !changed { return false }
+    for j in 0..indices.len { t.nodes[indices[j]].weight = std.num.max(1, sizes[j]) }
+    true
+}
+
+priv fn balance_split(mut t: Layout, parent: u64, frames: [Rect], limits: [Rect]) -> bool {
+    let vertical = t.nodes[parent].vertical
+    let total = frames[parent].extent(vertical)
+    let children = t.children(parent)
+    let lo: i64 = 0
+    let hi = total
+    if limits[parent].extent(vertical) > total { return false }
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        let used: i64 = 0
+        for i in children { used += std.num.max(mid, limits[i].extent(vertical)) }
+        if used <= total { lo = mid } else { hi = mid - 1 }
+    }
+    let sizes: Vec<i64> = []
+    let remaining = total
+    for i in children {
+        let size = std.num.max(lo, limits[i].extent(vertical))
+        sizes.push(size)
+        remaining -= size
+    }
+    for x in mut sizes {
+        if x == lo && remaining > 0 { x += 1; remaining -= 1 }
+    }
+    set_pixels(mut t, children, sizes, frames, vertical)
+}
+
+// Spread the remaining change with whole-point rounding in traversal order.
+priv fn spread(mut sizes: Vec<i64>, weights: [i64], amount: i64, skip: u64) {
+    let total: i64 = 0
+    for n in weights { total += n }
+    if total <= 0 || amount == 0 { return }
+    let delta: i64 = if amount < 0 { -1 } else { 1 }
+    let rest = amount.abs()
+    let spare: Vec<bool> = []
+    for i in 0..weights.len {
+        let part = (amount.abs() * weights[i]) / total
+        sizes[i] += delta * part
+        rest -= part
+        spare.push(i != skip && (amount > 0 || part < weights[i]))
+    }
+    for i in 0..weights.len {
+        if rest == 0 { break }
+        if spare[i] {
+            sizes[i] += delta
+            rest -= 1
+        }
+    }
+}
+
+priv fn resize_absolute(mut t: Layout, i: u64, requested: i64, frames: [Rect], limits: [Rect]) -> bool {
+    let p = t.nodes[i].parent
+    let v = t.nodes[p].vertical
+    let total = frames[p].extent(v)
+    let floor = limits[i].extent(v)
+    let hi = total - limits[p].extent(v) + floor
+    if hi < floor { return false }
+    let target = std.num.clamp(requested, floor, hi)
+    let change = frames[i].extent(v) - target
+    let sizes: Vec<i64> = []
+    let weights: Vec<i64> = []
+    let children = t.children(p)
+    let skip = children.len()
+    for child in children {
+        let current = frames[child].extent(v)
+        if child == i {
+            skip = sizes.len()
+            sizes.push(target)
+            weights.push(0)
+        } else {
+            sizes.push(current)
+            weights.push(if change > 0 { std.num.max(1, current) }
+                         else { std.num.max(0, current - limits[child].extent(v)) })
+        }
+    }
+    spread(mut sizes, weights, change, skip)
+    set_pixels(mut t, children, sizes, frames, v)
+}
+
+pub fn Layout.size(mut t: Layout, id: u64, mode: str, points: i64, canvas: Rect, gap: i64,
+                   known: Map<u64, Rect>) -> bool {
+    let i = t.find(id)
+    let absolute = mode == "width" || mode == "height"
+    while i != 0 {
+        let p = t.nodes[i].parent
+        let next = t.nodes[i].next
+        if (next != 0 || t.nodes[p].first != i) && (!absolute || t.nodes[p].vertical == (mode == "height")) {
+            let limits = t.requirements(known)
+            let frames = t.cells(canvas)
+            if absolute { return resize_absolute(mut t, i, points + gap, frames, limits) }
+            if mode == "balance" { return balance_split(mut t, p, frames, limits) }
+            let other = if next != 0 { next } else { t.previous(i) }
+            return adjust_pair(mut t, i, other, if mode == "grow" { 50 } else { -50 }, frames, limits)
+        }
+        i = p
+    }
+    false
+}
+
+pub fn Layout.drag_size(mut t: Layout, id: u64, current: Rect, canvas: Rect, known: Map<u64, Rect>) -> bool {
+    let leaf = t.find(id)
+    if leaf == 0 { return false }
+    let limits = t.requirements(known)
+    let changed = false
+    for vertical in [false, true] {
+        let frames = t.cells(canvas)
+        let expected = frames[leaf]
+        let delta: i64 = 0
+        let first: u64 = 0
+        let second: u64 = 0
+        let i = leaf
+        while i != 0 {
+            let p = t.nodes[i].parent
+            if t.nodes[p].vertical == vertical {
+                let lead = current.start(vertical) - frames[i].start(vertical)
+                let trail = current.end(vertical) - frames[i].end(vertical)
+                if t.nodes[i].next != 0 && expected.end(vertical) == frames[i].end(vertical) &&
+                    trail.abs() > delta.abs() {
+                    first = i
+                    second = t.nodes[i].next
+                    delta = trail
+                }
+                if t.nodes[p].first != i && expected.start(vertical) == frames[i].start(vertical) &&
+                    lead.abs() > delta.abs() {
+                    first = t.previous(i)
+                    second = i
+                    delta = lead
+                }
+            }
+            i = p
+        }
+        if delta.abs() > 2 && adjust_pair(mut t, first, second, delta, frames, limits) { changed = true }
+    }
+    changed
+}

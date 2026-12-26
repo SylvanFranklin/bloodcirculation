@@ -1,0 +1,73 @@
+namespace bloodcirculation
+
+// Regroup only the display copy. Never commit a temporary stack to the user's layout.
+priv fn group_pair(mut t: Layout, canvas: Rect, limits: [Rect]) {
+    let v = t.nodes[0].vertical
+    let shortage = limits[0].extent(v) - canvas.extent(v)
+    let cross = canvas.extent(!v)
+    if shortage <= 0 || limits[0].extent(!v) > cross { return }
+    let left: u64 = 0
+    let i = t.nodes[0].first
+    while i != 0 {
+        let j = t.nodes[i].next
+        if j == 0 { break }
+        if std.num.min(limits[i].extent(v), limits[j].extent(v)) >= shortage &&
+            limits[i].extent(!v) + limits[j].extent(!v) <= cross { left = i }
+        i = j
+    }
+    if left == 0 { return }
+    let right = t.nodes[left].next
+    let weight = t.nodes[left].weight + t.nodes[right].weight
+    t.nodes[left].weight = 1
+    t.nodes[right].weight = 1
+    if t.nodes[0].first == left && t.nodes[right].next == 0 {
+        t.nodes[0].vertical = !v
+        return
+    }
+    let prev = t.previous(left)
+    let after = t.nodes[right].next
+    let parent = t.allocate(Node { first: left, next: after, weight, vertical: !v })
+    if prev != 0 { t.nodes[prev].next = parent } else { t.nodes[0].first = parent }
+    t.nodes[left].parent = parent
+    t.nodes[right].parent = parent
+    t.nodes[right].next = 0
+}
+
+pub fn Layout.fitted(t: Layout, canvas: Rect, known: Map<u64, Rect>) -> Layout {
+    let shown = t.clone()
+    if t.empty() || known.len() == 0 { return shown }
+    let limits = t.requirements(known)
+    group_pair(mut shown, canvas, limits)
+    if shown != t { limits = shown.requirements(known) }
+    let frames = Vec.filled(shown.nodes.len(), canvas)
+    let i: u64 = 0
+    loop {
+        if shown.nodes[i].first != 0 {
+            partition(shown, i, mut frames)
+            let v = shown.nodes[i].vertical
+            if limits[i].extent(v) <= frames[i].extent(v) {
+                let sizes: Vec<i64> = []
+                let spare: Vec<i64> = []
+                let children = shown.children(i)
+                let amount: i64 = 0
+                let refused = false
+                for child in children {
+                    let size = frames[child].extent(v)
+                    let floor = limits[child].extent(v)
+                    if size + 2 < floor { refused = true }
+                    amount += std.num.max(0, floor - size)
+                    sizes.push(std.num.max(size, floor))
+                    spare.push(std.num.max(0, size - floor))
+                }
+                if refused {
+                    spread(mut sizes, spare, -amount, children.len())
+                    let _ = set_pixels(mut shown, children, sizes, frames, v)
+                    partition(shown, i, mut frames)
+                }
+            }
+        }
+        i = shown.following(i)
+        if i == 0 { break }
+    }
+    shown
+}

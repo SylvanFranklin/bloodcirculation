@@ -1,0 +1,296 @@
+namespace bloodcirculation
+
+// One contiguous arena per desktop. Index zero is the root split (also the
+// end-of-list sentinel). A positive slot identifies a leaf. No parent links
+// escape the arena, so copying a layout for a drag preview copies one buffer.
+@derive(Copy, Eq, std.Json, std.Show)
+pub struct Node {
+    pub parent: u64 = 0
+    pub first: u64 = 0
+    pub next: u64 = 0
+    pub slot: u64 = 0
+    pub weight: i64 = 1
+    pub vertical: bool = false
+    pub auto_axis: bool = false
+}
+
+@derive(std.Json, Eq)
+pub struct Layout {
+    pub nodes: Vec<Node> = []
+}
+
+pub fn Layout.empty(t: Layout) -> bool { t.nodes.is_empty() || t.nodes[0].first == 0 }
+
+pub fn Layout.vertical(t: Layout) -> bool { !t.nodes.is_empty() && t.nodes[0].vertical }
+
+pub fn Layout.flip(mut t: Layout) {
+    if t.nodes.is_empty() { t.nodes.push(Node {}) }
+    t.nodes[0].auto_axis = false
+    t.nodes[0].vertical = !t.nodes[0].vertical
+}
+
+pub fn Layout.find(t: Layout, id: u64) -> u64 {
+    if id == 0 { return 0 }
+    for i in 1..t.nodes.len() { if t.nodes[i].slot == id { return i } }
+    0
+}
+
+pub fn Layout.count(t: Layout) -> u64 {
+    let n: u64 = 0
+    for node in t.nodes { if node.slot != 0 { n += 1 } }
+    n
+}
+
+pub fn Layout.following(t: Layout, at: u64) -> u64 {
+    let i = at
+    if t.nodes[i].first != 0 { return t.nodes[i].first }
+    while i != 0 && t.nodes[i].next == 0 { i = t.nodes[i].parent }
+    t.nodes[i].next
+}
+
+pub fn Layout.slots(t: Layout) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    if t.nodes.is_empty() { return ids }
+    let i = t.nodes[0].first
+    while i != 0 {
+        if t.nodes[i].slot != 0 { ids.push(t.nodes[i].slot) }
+        i = t.following(i)
+    }
+    ids
+}
+
+pub fn Layout.children(t: Layout, parent: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let i = t.nodes[parent].first
+    while i != 0 {
+        out.push(i)
+        i = t.nodes[i].next
+    }
+    out
+}
+
+// Validate before following any persisted links. The weight sum cap keeps
+// exact integer partition arithmetic within the native 64-bit range.
+pub fn Layout.valid(t: Layout) -> bool {
+    if t.nodes.is_empty() { return true }
+    if t.nodes.len() > 65536 || t.nodes[0].slot != 0 || t.nodes[0].next != 0 ||
+        t.nodes[0].parent != 0 || t.nodes[0].weight != 1 { return false }
+    let stack: Vec<u64> = [0]
+    let reached: Set<u64> = Set.new()
+    let ids: Set<u64> = Set.new()
+    while stack.len() > 0 {
+        let idx = stack.pop() ?? 0
+        let n = t.nodes[idx]
+        if n.slot > 0 {
+            if n.first != 0 || !ids.insert(n.slot) { return false }
+            continue
+        }
+        if idx > 0 && n.first == 0 { return false }
+        let child = n.first
+        let sum: i64 = 0
+        while child != 0 {
+            if child >= t.nodes.len() || !reached.insert(child) { return false }
+            let c = t.nodes[child]
+            if c.parent != idx || c.weight < 1 || c.weight > 2147483647 { return false }
+            sum += c.weight
+            if sum > 2147483647 { return false }
+            stack.push(child)
+            child = c.next
+        }
+    }
+    for i in 1..t.nodes.len() {
+        if !reached.contains(i) && t.nodes[i] != (Node { weight: 0 }) { return false }
+    }
+    true
+}
+
+pub fn Layout.allocate(mut t: Layout, node: Node) -> u64 {
+    for i in 1..t.nodes.len() {
+        if t.nodes[i].weight == 0 {
+            t.nodes[i] = node
+            return i
+        }
+    }
+    t.nodes.push(node)
+    t.nodes.len() - 1
+}
+
+pub fn Layout.previous(t: Layout, child: u64) -> u64 {
+    let i = t.nodes[t.nodes[child].parent].first
+    let prev: u64 = 0
+    while i != 0 && i != child {
+        prev = i
+        i = t.nodes[i].next
+    }
+    prev
+}
+
+pub fn Layout.link(mut t: Layout, parent: u64, after: u64, index: u64) {
+    t.nodes[index].parent = parent
+    if after == 0 {
+        t.nodes[index].next = t.nodes[parent].first
+        t.nodes[parent].first = index
+    } else {
+        t.nodes[index].next = t.nodes[after].next
+        t.nodes[after].next = index
+    }
+}
+
+pub fn Layout.weight(t: Layout, parent: u64) -> i64 {
+    let total: i64 = 0
+    let i = t.nodes[parent].first
+    while i != 0 {
+        total += t.nodes[i].weight
+        i = t.nodes[i].next
+    }
+    total
+}
+
+priv fn sibling(mut t: Layout, parent: u64, after: u64, id: u64) {
+    let total = t.weight(parent)
+    let n = std.num.max(1, t.children(parent).len().to_i64())
+    let index = t.allocate(Node { slot: id, weight: std.num.max(1, total / n) })
+    t.link(parent, after, index)
+}
+
+priv fn wrap_leaf(mut t: Layout, leaf: u64, inserted: u64, vertical: bool, auto_axis: bool, before: bool) {
+    let old_id = t.nodes[leaf].slot
+    t.nodes[leaf].slot = 0
+    t.nodes[leaf].vertical = vertical
+    t.nodes[leaf].auto_axis = auto_axis
+    let old = t.allocate(Node { slot: old_id })
+    t.link(leaf, 0, old)
+    let extra = t.allocate(Node { slot: inserted })
+    t.link(leaf, if before { 0 } else { old }, extra)
+}
+
+pub fn Layout.insert(mut t: Layout, id: u64, anchor: u64, dwindle: bool, area: Rect) {
+    if id == 0 || t.find(id) != 0 { return }
+    if t.nodes.is_empty() { t.nodes.push(Node {}) }
+    if t.empty() {
+        if dwindle {
+            t.nodes[0].vertical = area.height > area.width
+            t.nodes[0].auto_axis = true
+        }
+        let first = t.allocate(Node { slot: id })
+        t.link(0, 0, first)
+        return
+    }
+    let target = t.find(anchor)
+    if target == 0 {
+        target = t.nodes[0].first
+        loop {
+            while t.nodes[target].next != 0 { target = t.nodes[target].next }
+            if !dwindle || t.nodes[target].first == 0 { break }
+            target = t.nodes[target].first
+        }
+        if !dwindle {
+            let i = t.allocate(Node { slot: id })
+            t.link(0, target, i)
+            return
+        }
+    }
+    let parent = t.nodes[target].parent
+    let only = t.nodes[parent].first == target && t.nodes[target].next == 0
+    if !dwindle || (only && !t.nodes[parent].auto_axis) {
+        sibling(mut t, parent, target, id)
+        return
+    }
+    let tile = if only && parent == 0 { area } else { t.cells(area)[target] }
+    let vertical = tile.height > tile.width
+    if only {
+        t.nodes[parent].vertical = vertical
+        sibling(mut t, parent, target, id)
+    } else {
+        wrap_leaf(mut t, target, id, vertical, true, false)
+    }
+}
+
+pub fn Layout.swap_slots(mut t: Layout, a: u64, b: u64) -> bool {
+    let i = t.find(a)
+    let j = t.find(b)
+    if i == 0 || j == 0 || i == j { return false }
+    t.nodes[i].slot = b
+    t.nodes[j].slot = a
+    true
+}
+
+// Promote a lone subtree without changing its parent's fraction of the canvas.
+priv fn promote(mut t: Layout, parent: u64, child: u64) {
+    let prev = t.nodes[parent]
+    let replacement = t.nodes[child]
+    replacement.parent = prev.parent
+    replacement.next = prev.next
+    replacement.weight = prev.weight
+    t.nodes[parent] = replacement
+    let i = replacement.first
+    while i != 0 {
+        t.nodes[i].parent = parent
+        i = t.nodes[i].next
+    }
+    t.nodes[child] = Node { weight: 0 }
+}
+
+pub fn Layout.remove(mut t: Layout, id: u64, dwindle: bool, area: Rect) -> bool {
+    let i = t.find(id)
+    if i == 0 { return false }
+    loop {
+        let prev = t.previous(i)
+        let p = t.nodes[i].parent
+        if prev == 0 { t.nodes[p].first = t.nodes[i].next }
+        else { t.nodes[prev].next = t.nodes[i].next }
+        t.nodes[i] = Node { weight: 0 }
+        let only = t.nodes[p].first
+        if only == 0 && p != 0 { i = p; continue }
+        if only != 0 && t.nodes[only].next == 0 {
+            let leaf = t.nodes[only].slot != 0
+            if !leaf || (p != 0 && (!dwindle || t.nodes[p].auto_axis)) { promote(mut t, p, only) }
+        }
+        if dwindle && !t.empty() { t.reorient(area, p) }
+        break
+    }
+    while t.nodes.len() > 1 && t.nodes[t.nodes.len() - 1].weight == 0 {
+        let _ = t.nodes.try_remove(t.nodes.len() - 1)
+    }
+    true
+}
+
+pub fn vertical_direction(dir: str) -> bool { dir == "down" || dir == "up" }
+pub fn leading_direction(dir: str) -> bool { dir == "left" || dir == "up" }
+
+pub fn Layout.beside(mut t: Layout, moved: u64, anchor: u64, dir: str, area: Rect) -> bool {
+    if moved == 0 || moved == anchor || t.find(anchor) == 0 || !is_direction(dir) { return false }
+    let _ = t.remove(moved, false, area)
+    let i = t.find(anchor)
+    let p = t.nodes[i].parent
+    let vertical = vertical_direction(dir)
+    let before = leading_direction(dir)
+    if t.nodes[p].vertical == vertical || (t.nodes[p].first == i && t.nodes[i].next == 0) {
+        let prev = if before { t.previous(i) } else { i }
+        t.nodes[p].vertical = vertical
+        t.nodes[p].auto_axis = false
+        sibling(mut t, p, prev, moved)
+    } else { wrap_leaf(mut t, i, moved, vertical, false, before) }
+    true
+}
+
+pub fn Layout.dock(mut t: Layout, moved: u64, dir: str, area: Rect) -> bool {
+    if t.empty() || moved == 0 || !is_direction(dir) { return false }
+    if t.count() == 1 && t.find(moved) != 0 { return false }
+    let _ = t.remove(moved, false, area)
+    let old = t.nodes[0]
+    let rest = old.first
+    if t.nodes[rest].next != 0 {
+        rest = t.allocate(old)
+        let i = old.first
+        while i != 0 {
+            t.nodes[i].parent = rest
+            i = t.nodes[i].next
+        }
+    }
+    t.nodes[rest].weight = 1
+    t.nodes[0] = Node { first: rest, vertical: vertical_direction(dir) }
+    let index = t.allocate(Node { slot: moved })
+    t.link(0, if leading_direction(dir) { 0 } else { rest }, index)
+    true
+}

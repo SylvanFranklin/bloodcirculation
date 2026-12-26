@@ -1,0 +1,50 @@
+namespace bloodcirculation
+
+test "resize by points, absolute size, balance and pointer boundary edits" {
+    let t = Layout {}
+    let area = rect(0, 0, 1500, 900)
+    let known: Map<u64, Rect> = Map.new()
+    for i in 1..=3 { t.insert(i, 0, false, area) }
+    assert t.size(1, "grow", 0, area, 0, known)
+    assert t.frames(area, Spacing {}, false)[1].value.width == 450
+    assert t.size(3, "width", 1000, area, 0, known)
+    assert t.frames(area, Spacing {}, false)[2].value.width == 1000
+    assert t.size(1, "balance", 0, area, 0, known)
+    assert t.frames(area, Spacing {}, false)[2].value.width == 500
+    assert t.drag_size(2, rect(600, 0, 400, 900), area, known)
+    assert t.frames(area, Spacing {}, false)[0].value.width == 600
+    known.insert(2, rect(0, 0, 300, 0))
+    assert t.size(1, "width", 1500, area, 0, known)
+    assert t.frames(area, Spacing {}, false)[0].value.width == 1150
+    assert t.frames(area, Spacing {}, false)[1].value.width == 300
+    assert !t.size(2, "shrink", 0, area, 0, known)
+    assert t.valid()
+}
+
+test "minimums redistribute slack and temporarily stack the last adjacent pair" {
+    let t = Layout {}
+    let area = rect(0, 0, 1500, 900)
+    for i in 1..=3 { t.insert(i, 0, false, area) }
+    let known: Map<u64, Rect> = Map.new()
+    known.insert(1, rect(0, 0, 700, 400))
+    let fit = t.fitted(area, known)
+    let frames = fit.frames(area, Spacing {}, false)
+    assert frames[0].value.width == 700
+    assert frames[1].value.width == 400 && frames[2].value.width == 400
+    known.insert(2, rect(0, 0, 600, 260))
+    known.insert(3, rect(0, 0, 600, 260))
+    let grouped = t.fitted(area, known)
+    let split = grouped.frames(area, Spacing {}, false)
+    assert grouped.valid() && split[1].value.x == split[2].value.x
+    assert split[1].value.height == 450 && split[2].value.y == 450
+    assert t.frames(area, Spacing {}, false)[2].value == rect(1000, 0, 500, 900)
+}
+
+test "corner drag updates independent axes" {
+    let t = Layout {}
+    let area = rect(0, 0, 1200, 800)
+    for i in 1..=3 { t.insert(i, 0, true, area) }
+    let size = rect(480, 0, 720, 350)
+    assert t.drag_size(2, size, area, Map.new())
+    assert t.frames(area, Spacing {}, false)[1].value == size
+}

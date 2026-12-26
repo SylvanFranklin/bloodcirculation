@@ -1,0 +1,72 @@
+namespace bloodcirculation
+
+pub fn Rect.extent(r: Rect, vertical: bool) -> i64 { if vertical { r.height } else { r.width } }
+pub fn Rect.start(r: Rect, vertical: bool) -> i64 { if vertical { r.y } else { r.x } }
+pub fn Rect.end(r: Rect, vertical: bool) -> i64 { if vertical { r.bottom() } else { r.right() } }
+
+priv fn partition(t: Layout, i: u64, mut frames: Vec<Rect>) {
+    let parent = t.nodes[i]
+    if parent.first == 0 { return }
+    let area = frames[i]
+    let span = area.extent(parent.vertical)
+    let total = t.weight(i)
+    let sum: i64 = 0
+    let cursor: i64 = 0
+    let child = parent.first
+    while child != 0 {
+        let n = t.nodes[child]
+        sum += n.weight
+        let edge = if n.next == 0 { span } else { span * sum / total }
+        frames[child] = if parent.vertical { rect(area.x, area.y + cursor, area.width, edge - cursor) }
+                        else { rect(area.x + cursor, area.y, edge - cursor, area.height) }
+        cursor = edge
+        child = n.next
+    }
+}
+
+pub fn Layout.cells(t: Layout, canvas: Rect) -> Vec<Rect> {
+    let frames = Vec.filled(t.nodes.len(), canvas)
+    if t.empty() { return frames }
+    let i: u64 = 0
+    loop {
+        partition(t, i, mut frames)
+        i = t.following(i)
+        if i == 0 { break }
+    }
+    frames
+}
+
+pub fn Layout.reorient(mut t: Layout, canvas: Rect, root: u64) {
+    let frames = t.cells(canvas)
+    let stop = t.nodes[root].next
+    let i = root
+    loop {
+        if t.nodes[i].auto_axis && t.nodes[i].slot == 0 {
+            t.nodes[i].vertical = frames[i].height > frames[i].width
+        }
+        partition(t, i, mut frames)
+        if t.nodes[i].first == 0 {
+            while i != root && t.nodes[i].next == 0 { i = t.nodes[i].parent }
+            if i == root { break }
+            i = t.nodes[i].next
+        } else { i = t.nodes[i].first }
+        if i == stop { break }
+    }
+}
+
+pub fn Layout.frames(t: Layout, area: Rect, spacing: Spacing, full: bool) -> Vec<SlotFrame> {
+    let out: Vec<SlotFrame> = []
+    if t.empty() { return out }
+    let single = full || t.count() == 1
+    let frames = if single { [] } else { t.cells(spacing.canvas(area)) }
+    let i = t.nodes[0].first
+    while i != 0 {
+        let slot = t.nodes[i].slot
+        if slot != 0 {
+            let r = if single { spacing.single(area) } else { spacing.tile(frames[i]) }
+            out.push(SlotFrame { key: slot, value: r })
+        }
+        i = t.following(i)
+    }
+    out
+}

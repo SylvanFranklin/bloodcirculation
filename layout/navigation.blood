@@ -1,0 +1,107 @@
+namespace bloodcirculation
+
+@derive(Copy, Eq, std.Show)
+pub struct Reach {
+    pub gap: i64
+    pub travel: i64
+    pub overlap: i64
+    pub offset: i64
+}
+
+pub fn reach(a: Rect, b: Rect, dir: str) -> Reach {
+    let v = vertical_direction(dir)
+    let reverse = leading_direction(dir)
+    let sign: i64 = if reverse { -1 } else { 1 }
+    Reach {
+        gap: if reverse { a.start(v) - b.end(v) } else { b.start(v) - a.end(v) }
+        travel: sign * ((b.start(v) + b.end(v)) - (a.start(v) + a.end(v)))
+        overlap: std.num.min(a.end(!v), b.end(!v)) - std.num.max(a.start(!v), b.start(!v))
+        offset: ((b.start(!v) + b.end(!v)) - (a.start(!v) + a.end(!v))).abs()
+    }
+}
+
+priv fn compare_reach(a: Reach, b: Reach) -> bool {
+    let strong = a.overlap > 8
+    if strong != (b.overlap > 8) { return strong }
+    if !strong && std.num.max(-a.overlap, 0) != std.num.max(-b.overlap, 0) {
+        return a.overlap > b.overlap
+    }
+    if std.num.max(0, a.gap) != std.num.max(0, b.gap) { return a.gap < b.gap }
+    if a.offset != b.offset { return a.offset < b.offset }
+    strong && a.travel < b.travel
+}
+
+pub fn recency(order: [u64], id: u64) -> u64 {
+    for i in 0..order.len { if order[i] == id { return i } }
+    std.u64.MAX
+}
+
+// Recency resolves an ambiguous shared edge on this display. A remembered
+// tile across a nearer neighbor must never steal the focus movement.
+pub fn neighbor(tiles: [SlotFrame], from: Rect, dir: str, mru: [u64]) -> u64 {
+    let best: u64 = 0
+    let score = Reach { gap: 0, travel: 0, overlap: 0, offset: 0 }
+    let nearest = std.i64.MAX
+    let recent: u64 = 0
+    let rank = std.u64.MAX
+    for item in tiles {
+        let r = reach(from, item.value, dir)
+        if r.gap < -8 || r.travel <= 0 { continue }
+        if best == 0 || compare_reach(r, score) {
+            score = r
+            best = item.key
+        }
+        if r.overlap > 2 && mru.len > 0 {
+            let gap = std.num.max(0, r.gap)
+            if gap < nearest {
+                nearest = gap
+                recent = 0
+                rank = std.u64.MAX
+            }
+            if gap == nearest {
+                let order = recency(mru, item.key)
+                if order < rank { rank = order; recent = item.key }
+            }
+        }
+    }
+    if recent != 0 { recent } else { best }
+}
+
+pub fn closest(tiles: [SlotFrame], r: Rect) -> u64 {
+    let best: u64 = 0
+    let dist = std.i64.MAX
+    for item in tiles {
+        let dx = item.value.cx() - r.cx()
+        let dy = item.value.cy() - r.cy()
+        let d = dx * dx + dy * dy
+        if d < dist { best = item.key; dist = d }
+    }
+    best
+}
+
+pub fn next_member(order: [u64], current: u64, backward: bool, wrap: bool) -> u64 {
+    if order.len == 0 { return 0 }
+    for i in 0..order.len {
+        if order[i] != current { continue }
+        if backward {
+            if i > 0 { return order[i - 1] }
+            return if wrap { order[order.len - 1] } else { 0 }
+        }
+        if i + 1 < order.len { return order[i + 1] }
+        return if wrap { order[0] } else { 0 }
+    }
+    if backward { order[order.len - 1] } else { order[0] }
+}
+
+test "directional focus uses local recency but never skips a nearer edge" {
+    let origin = rect(-1000, 0, 500, 900)
+    let cells = [SlotFrame { key: 1, value: rect(-500, 0, 500, 500) },
+                 SlotFrame { key: 2, value: rect(-500, 500, 500, 400) },
+                 SlotFrame { key: 3, value: rect(0, 0, 500, 900) }]
+    assert neighbor(cells, origin, "right", []) == 1
+    assert neighbor(cells, origin, "right", [3, 2, 1]) == 2
+    assert neighbor(cells, origin, "left", [1]) == 0
+    assert neighbor(cells, cells[0].value, "down", []) == 2
+    assert next_member([1, 2, 3], 1, true, true) == 3
+    assert next_member([1, 2, 3], 1, true, false) == 0
+}
