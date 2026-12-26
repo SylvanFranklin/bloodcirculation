@@ -5,23 +5,6 @@ pub fn Survey.safe_to_act(scan: Survey, w: Window) -> bool {
     scan.apps[i].status == "complete" && !scan.apps[i].windows[j].suspended()
 }
 
-priv fn modal_requests(st: Station, mut out: Vec<Motion>) {
-    for app in st.backend.scan.apps {
-        if app.status != "complete" { continue }
-        for r in app.windows {
-            if !r.modal || (r.layer != 3 && r.layer != 8) || r.suspended() || on_screen(st.session.screens, r.frame) { continue }
-            let id: u64 = 0
-            for c in st.session.state.clients {
-                if c.window.app == app.id && st.session.state.visible(c) { id = c.desk; break }
-            }
-            if id == 0 && st.backend.scan.frontmost == .Some(app.id) { id = st.session.state.active() }
-            if id == 0 { continue }
-            let frame = st.session.area(id).centered(r.frame.width, r.frame.height)
-            out.push(Motion { id: r.id, frame, operation: .Rescue, resize: false })
-        }
-    }
-}
-
 // Accessibility can lose a floating panel on another macOS Space while
 // WindowServer still lists it. Leave it parked and keep its recovery frame.
 // A tiled window is essential to the incoming layout and must be reachable.
@@ -79,7 +62,7 @@ priv fn visible_requests(st: Station, strict: bool) -> Vec<Motion> fails { Probl
                             operation: if parked { .Reveal } else { .Place } }
         out.push(motion)
     }
-    modal_requests(st, mut out)
+    st.modal_requests(mut out)
     out
 }
 

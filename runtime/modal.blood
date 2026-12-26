@@ -1,0 +1,111 @@
+namespace bloodcirculation
+
+// A dialog can open over a parked parent at the parking corner. Treat
+// the dialog as a companion to its parent, never as a new workspace tile.
+pub fn Reading.stranded_modal(r: Reading, screens: [Screen]) -> bool {
+    if !r.modal || r.frame.width < 50 || r.frame.height < 50 ||
+        (r.layer != 0 && r.layer != 3 && r.layer != 8) { return false }
+    for screen in screens {
+        let (width, height) = r.frame.overlap(screen.bounds)
+        if screen.bounds.contains_center(r.frame) || (width > 2 && height > 0) { return false }
+    }
+    true
+}
+
+priv fn eligible(st: Station, app: Sample, r: Reading) -> bool {
+    if r.suspended() || !r.stranded_modal(st.backend.scan.screens) || app.status != "complete" { return false }
+    if st.session.state.physical(r.id).is_some() || st.ledger.original(r.id).is_some() { return false }
+    !st.session.config.disposition(app.bundle, r.title, false).ignored
+}
+
+priv fn rescue(r: Reading, area: Rect) -> Motion {
+    let frame = area.centered(r.frame.width, r.frame.height)
+    Motion { id: r.id, frame, operation: .Rescue, resize: false }
+}
+
+pub fn Station.modal_requests(st: Station, mut out: Vec<Motion>) {
+    for app in st.backend.scan.apps {
+        if app.status != "complete" { continue }
+        for r in app.windows {
+            if !r.modal || !eligible(st, app, r) { continue }
+            let owned = false
+            for c in st.session.state.clients {
+                if c.window.app != app.id { continue }
+                owned = true
+                if !st.session.state.visible(c) { continue }
+                let area = if c.mode == .Pin && screen_at(st.session.screens, c.frame.cx(), c.frame.cy()) is .Some(i) {
+                    st.session.screens[i].display.frame
+                } else { st.session.area(c.desk) }
+                out.push(rescue(r, area))
+                break
+            }
+            if !owned && st.backend.scan.frontmost == .Some(app.id) && st.backend.scan.focused == .Some(r.id) &&
+                st.session.state.active() != 0 {
+                out.push(rescue(r, st.session.area(st.session.state.active())))
+            }
+        }
+    }
+}
+
+// A newly focused, off-screen modal is the only reason to follow an
+// invisible parent. A visible sibling can host it without changing desks.
+pub fn Station.follow_modal(mut st: Station) -> bool needs { Files, Bridge } fails { Problem } {
+    if !st.backend.scan.complete || st.backend.scan.overview || st.backend.scan.sleeping { return false }
+    let .Some(active) = st.backend.scan.focused else { return false }
+    if st.backend.scan.frontmost != .Some(active.app) { return false }
+    let .Some((a, b)) = st.backend.scan.locate(active) else { return false }
+    let .Some(r) = st.backend.scan.apps[a].windows.get_view(b) else { return false }
+    if !r.modal || !eligible(st, st.backend.scan.apps[a], r) { return false }
+    for c in st.session.state.clients {
+        if c.window.app == active.app && st.session.state.visible(c) { return false }
+    }
+    let slot: u64 = 0
+    let desk: u64 = 0
+    let best: f64 = 0.0
+    for p in st.ledger.entries {
+        if p.key.app != active.app || !st.backend.scan.safe_to_act(p.key) { continue }
+        let .Some(i) = st.session.state.physical(p.key) else { continue }
+        let c = st.session.state.clients[i]
+        if !c.listed() || c.mode == .Pin || !st.session.manages(c.desk) { continue }
+        let dx = (c.frame.cx() - r.frame.cx()).to_f64()
+        let dy = (c.frame.cy() - r.frame.cy()).to_f64()
+        let distance = dx * dx + dy * dy
+        if slot == 0 || distance < best || (distance == best && c.desk < desk) {
+            best = distance
+            slot = c.slot
+            desk = c.desk
+        }
+    }
+    if slot == 0 { return false }
+    let old = st.begin()
+    st.session.show(desk, slot, .Pointer)?
+    // The parent should not take keyboard focus away from its dialog.
+    st.session.raise_slot = 0
+    st.session.warp = false
+    st.session.arrange()
+    st.finish(move old)?
+    true
+}
+
+// Pause and quit also bring blocking dialogs back onto the display. Keep
+// a parent's recovery record if a dialog write needs another attempt.
+pub fn Station.restore_modals(mut st: Station, mut confirmed: Vec<Window>) needs { Bridge } fails { Problem } {
+    let moves: Vec<Motion> = []
+    for app in st.backend.scan.apps {
+        if app.status != "complete" { continue }
+        let .Some(w) = confirmed.find({ id => id.app == app.id && !st.backend.scan.gone(id) }) else { continue }
+        let .Some(frame) = st.backend.scan.reading(w) else { continue }
+        let screen = screen_at(st.backend.scan.screens, frame.frame.cx(), frame.frame.cy()) ?? 0
+        for r in app.windows {
+            if r.modal && eligible(st, app, r) {
+                moves.push(rescue(r, st.backend.scan.screens[screen].display.frame))
+            }
+        }
+    }
+    let results = st.backend.apply(moves)?
+    for i in 0..results.len() {
+        if !results[i].arrived(moves[i], st.backend.scan.screens) {
+            confirmed.retain { w => w.app != results[i].id.app }
+        }
+    }
+}

@@ -58,6 +58,15 @@ pub fn Station.advance(mut st: Station, mode: Pass) -> Tick needs { Bridge, File
     let tick = Tick { events: st.observe()? }
     if st.backend.scan.mouse_down { tick.retry_ms = 120; return tick }
     if mode == .Background && Bridge.pending() != 0 { tick.retry_ms = 50; return tick }
+    if !st.ledger.entries.is_empty() {
+        if (try st.follow_modal()) is .Ok(followed) {
+            if followed { return tick }
+        } else {
+            // A failed reveal has already restored its checkpoint.
+            tick.retry_ms = 250
+            return tick
+        }
+    }
     st.present(false)?
     st.focus()?
     if reuse && writes == st.backend.writes && idle_allowed(st) {

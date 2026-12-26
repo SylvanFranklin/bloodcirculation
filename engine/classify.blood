@@ -60,7 +60,18 @@ pub fn Survey.classify(mut s: Survey) {
         let name = a.bundle.clone()
         let keep: Set<Window> = Set.new()
         for w in mut a.windows {
-            if w.classify(name) { let _ = keep.insert(w.id) }
+            if w.classify(name) {
+                let _ = keep.insert(w.id)
+                // WindowServer may mark a dialog that opened at the
+                // parking corner as ordered out. Accept only direct AX
+                // focus on a real modal of the frontmost application.
+                if a.offscreen_focus == w.id.window_id && s.frontmost == .Some(a.id) &&
+                   !w.minimized && !w.hidden && !w.fullscreen && w.stranded_modal(s.screens) {
+                    w.inactive = false
+                    a.focused = w.id.window_id
+                    s.focused = .Some(w.id)
+                }
+            }
             w.traits = .None
         }
         a.windows.retain { w => keep.contains(w.id) }

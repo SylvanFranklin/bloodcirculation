@@ -27,6 +27,7 @@ pub struct Sample {
     pub bundle: str
     pub status: str = "complete"
     pub focused: u32 = 0
+    pub offscreen_focus: u32 = 0
     pub listed: bool = true
     pub windows: Vec<Reading> = []
 }
@@ -160,7 +161,7 @@ priv fn live_windows(mut s: Session, sample: Sample) -> Vec<Observed> {
         let policy = s.config.disposition(sample.bundle, w.title, (w.resizable && !w.dialog) || tiled)
         if policy.ignored { continue }
         if existing.is_none() {
-            if w.suspended() { continue }
+            if w.suspended() || w.stranded_modal(s.screens) { continue }
             let center = screen_at(s.screens, w.frame.cx(), w.frame.cy())
             // A connected display without an assigned workspace stays
             // independent. Never pull those windows onto the main display.

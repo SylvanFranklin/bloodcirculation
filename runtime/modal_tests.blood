@@ -1,0 +1,83 @@
+namespace bloodcirculation
+
+priv fn dialog(layer: i64, id: u32) -> Reading {
+    let alert = mock_read(11, id)
+    alert.frame = rect(3800, 4000, 400, 100)
+    alert.modal = true
+    alert.layer = layer
+    alert
+}
+
+test "the focused offscreen dialog follows its parked parent and keeps keyboard focus" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-modal")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        for layer in [0i64, 3, 8] {
+            let st = simulated(dir, desktop(), Config {})?
+            st.present(false)?
+            st.command("move-app com.example.Editor 2")?
+            let alert = dialog(layer, 111)
+            st.backend.scan.apps[0].windows.push(alert.clone())
+            st.backend.scan.focused = .Some(alert.id)
+            st.backend.scan.frontmost = .Some(alert.id.app)
+            st.backend.scan.apps[0].focused = alert.id.window_id
+            st.session.now += 600
+            st.backend.history.clear()
+            let _ = st.advance(.Background)?
+            assert st.session.state.active() == 2 && st.session.state.clients.len() == 2
+            assert st.backend.scan.apps[0].windows[1].frame == rect(520, 424, 400, 100)
+            assert st.backend.scan.focused == .Some(alert.id)
+            assert st.ledger.original(mock_window(11, 101)).is_none()
+            assert st.ledger.original(mock_window(12, 102)).is_some()
+            assert st.recover(true)? == 0
+        }
+    }
+}
+
+test "recovery finds blocking dialogs but leaves ignored, minimized and unrelated panels alone" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-modal-pause")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let cfg = parse_config("version=1\n[[rules]]\nbundle_id='com.example.Editor'\ntitle='Ignore'\naction='ignore'")?
+        let st = simulated(dir, desktop(), move cfg)?
+        st.present(false)?
+        st.command("move-app com.example.Editor 2")?
+        for id in 111..=114 { st.backend.scan.apps[0].windows.push(dialog(3, id.to_u32())) }
+        st.backend.scan.apps[0].windows[2].title = .Some("Ignore")
+        st.backend.scan.apps[0].windows[3].minimized = true
+        st.backend.scan.apps[0].windows[4].modal = false
+        st.backend.scan.focused = .Some(mock_window(11, 112))
+        st.backend.scan.frontmost = .Some(mock_window(11, 112).app)
+        let _ = st.advance(.Uninterrupted)?
+        assert st.session.state.active() == 1
+        for i in 1..=4 { assert st.backend.scan.apps[0].windows[i].frame.x == 3800 }
+        st.backend.blocked.push(mock_window(11, 111))
+        assert st.recover(true)? == 1 && load_ledger(dir)?.entries.len() == 1
+        st.backend.blocked.clear()
+        assert st.recover(true)? == 0 && load_ledger(dir)?.entries.is_empty()
+        assert st.backend.scan.apps[0].windows[1].frame == rect(520, 424, 400, 100)
+        for i in 2..=4 { assert st.backend.scan.apps[0].windows[i].frame.x == 3800 }
+    }
+}
+
+test "only a frontmost offscreen modal overrides the inactive Space filter" {
+    let scan = desktop()
+    let alert = dialog(8, 112)
+    alert.inactive = true
+    scan.focused = .None
+    scan.apps[0].focused = 0
+    scan.apps[0].offscreen_focus = 112
+    scan.apps[0].windows.push(alert.clone())
+    let sample = read_survey(std.json.encode(scan))?
+    assert sample.focused == .Some(alert.id) && !sample.apps[0].windows[1].inactive
+    scan.frontmost = .None
+    assert read_survey(std.json.encode(scan))?.focused.is_none()
+    scan.frontmost = .Some(alert.id.app)
+    scan.apps[0].windows[1].modal = false
+    assert read_survey(std.json.encode(scan))?.focused.is_none()
+    scan.apps[0].windows[1].modal = true
+    scan.apps[0].windows[1].frame = rect(80, 80, 500, 500)
+    assert read_survey(std.json.encode(scan))?.focused.is_none()
+}

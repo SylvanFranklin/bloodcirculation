@@ -218,6 +218,9 @@ static BCDict readApp(NSRunningApplication *app, BCDict identifier, NSDictionary
                 if (incomplete) break;
             }
         }
+        CGWindowID offscreenFocus = 0;
+        if (focused && [frontPID intValue] == pid && !incomplete && server[@(focused)] &&
+            !truth(server[@(focused)][(__bridge NSString *)kCGWindowIsOnscreen])) offscreenFocus = focused;
         if ([frontPID intValue] == pid && !focused && !incomplete) {
             id f = BCAttribute(ax,@"AXMainWindow");
             if (BCElement(f)) focused = BCWindowNumber((__bridge AXUIElementRef)f);
@@ -226,7 +229,8 @@ static BCDict readApp(NSRunningApplication *app, BCDict identifier, NSDictionary
         if (focused && !truth(server[@(focused)][(__bridge NSString *)kCGWindowIsOnscreen])) focused = 0;
         CFRelease(ax);
         return @{@"id":identifier,@"bundle":bundle,@"status":incomplete ? @"unavailable" : @"complete",
-                 @"windows":incomplete ? @[] : items,@"focused":@(focused),@"listed":BCB(!hidden && displayed && (listed || incomplete || [windows isKindOfClass:NSArray.class]))};
+                 @"windows":incomplete ? @[] : items,@"focused":@(focused),@"offscreen_focus":@(offscreenFocus),
+                 @"listed":BCB(!hidden && displayed && (listed || incomplete || [windows isKindOfClass:NSArray.class]))};
     }
 }
 
@@ -404,9 +408,18 @@ id BCFind(BCDict key) {
     AXUIElementRef ax = AXUIElementCreateApplication(pid);
     if (!ax) return nil;
     AXUIElementSetMessagingTimeout(ax,kWriteTimeout);
-    id windows = BCAttribute(ax,@"AXWindows");
+    id focused = nil;
+    AXError err = 0;
+    id windows = appWindows(ax,&focused,&err);
     CFRelease(ax);
     if (![windows isKindOfClass:NSArray.class]) return nil;
+    // Panels such as a save sheet may be reachable by AXFocusedWindow
+    // even when their owner omits them from AXWindows.
+    if (BCElement(focused) && BCWindowNumber((__bridge AXUIElementRef)focused) == wid) {
+        AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)focused,kWriteTimeout);
+        cache[key] = focused;
+        return focused;
+    }
     for (id item in windows) {
         if (BCElement(item) && BCWindowNumber((__bridge AXUIElementRef)item) == wid) {
             AXUIElementSetMessagingTimeout((__bridge AXUIElementRef)item,kWriteTimeout);

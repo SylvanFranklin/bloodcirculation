@@ -32,6 +32,7 @@ pub fn Station.recover(mut st: Station, all: bool) -> u64 needs { Bridge, Files 
             if st.session.state.physical(results[i].id) is .Some(j) { st.session.state.clients[j].frame = results[i].frame }
         }
     }
+    if all && !confirmed.is_empty() { st.restore_modals(mut confirmed)? }
     st.ledger.confirm(confirmed)?
     for key in confirmed {
         let _ = st.parks.remove(key)
