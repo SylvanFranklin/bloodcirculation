@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Compare synthetic command sequences to Spaceman 0.3.11's fake backend.
 
-The reference is a compact projection of RuntimeDebug captured after the
-initial observation and every WorkerCommand. Launch a fresh simulated server
-per trace. No custom shortcuts, AX calls, or live agent socket are used.
+Record RuntimeDebug after the first observation and every WorkerCommand.
+Check every field in extended mode and a compact subset in the smoke tests.
+Each trace starts its own simulator. No user shortcuts, AX or live sockets.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -166,7 +166,7 @@ def verify(item):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--extended", action="store_true",
-                        help="check every debug field and command in 965 recorded traces")
+                        help="check every debug field and command across all recorded traces")
     parser.add_argument("-j", "--jobs", type=int, choices=range(1, 5), default=2,
                         help="maximum concurrent simulated desktops (default 2)")
     args = parser.parse_args()
