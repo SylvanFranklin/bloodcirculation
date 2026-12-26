@@ -34,7 +34,7 @@ check:
 	$(BLOOD) check
 	$(BLOOD) lint
 
-smoke: app
+smoke: app key-test
 	python3 tools/actions.py
 	python3 tools/agent_test.py
 	python3 tools/agent_test.py --appkit --bundle
@@ -65,3 +65,9 @@ frame-test: $(NATIVE)
 survey-test: $(NATIVE)
 	clang $(FLAGS) tools/survey.m -Lbuild -lCirculation -Wl,-rpath,@loader_path $(LIBS) -o build/survey
 	build/survey
+
+.PHONY: key-test
+key-test:
+	@mkdir -p $(BUILD)
+	clang $(FLAGS) tools/keys.m -Wl,-dead_strip $(LIBS) -o build/keys
+	build/keys

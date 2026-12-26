@@ -127,11 +127,14 @@ pub fn key_report(c: Config) -> str needs { Bridge } fails { Problem } {
     std.json.format_pretty(plan) ?? plan
 }
 
-pub fn Agent.register(mut a: Agent) needs { Bridge } fails { Problem } {
+pub fn Agent.register(mut a: Agent) needs { Bridge, Files } fails { Problem } {
     let keys = a.st.session.config.plan()?
     if a.st.backend.live {
         let options = "{\"keys\":${std.json.encode(keys)},\"option_symbols\":${a.sys.option_symbols}}"
-        let _ = native("hotkeys", options)?
+        let result = native("hotkeys", options)?
+        let previous = "New shortcuts unavailable. The previous shortcuts remain active."
+        if result == "previous" { a.warn(previous) }
+        else if a.last_error == .Some(previous.clone()) { a.last_error = .None; a.dirty_ui = true }
     }
     a.hotkeys = true
 }

@@ -90,13 +90,21 @@ static NSArray *translated(NSArray *entries) {
     for (BCDict item in entries) {
         NSString *key = item[@"chord"][@"key"];
         NSNumber *code = fixedKeys()[key] ?: [keys[key] firstObject];
-        if (!code) continue;
+        // Unavailable built-ins can be skipped on non-Latin layouts.
+        // An explicit new binding must never silently displace a live key.
+        if (!code) {
+            if ([item[@"builtin"] boolValue] || [item[@"command"] isEqual:@"none"]) continue;
+            return nil;
+        }
         uint32_t mods = [item[@"chord"][@"mods"] unsignedIntValue];
         if (!fixedKeys()[key] && [keys[key][1] boolValue]) mods |= 2;
         if ([item[@"builtin"] boolValue] && (mods & 13) == 1 &&
             [skip containsObject:@((code.intValue << 1) | ((mods & 2) != 0))]) continue;
         NSNumber *combo = @((mods << 8) | code.unsignedIntValue);
-        if ([seen containsObject:combo]) continue;
+        if ([seen containsObject:combo]) {
+            if ([item[@"builtin"] boolValue]) continue;
+            return nil;
+        }
         [seen addObject:combo];
         if ([item[@"command"] isEqualToString:@"none"]) continue;
         [plan addObject:@{@"code":code, @"mask":@(carbonModifiers(mods)), @"command":item[@"command"]}];
@@ -152,6 +160,20 @@ static BOOL bindKeys(NSArray *plan) {
     return YES;
 }
 
+typedef NS_ENUM(NSInteger, BCKeysResult) { BCKeysLost, BCKeysRetained, BCKeysInstalled };
+
+// bindKeys may have registered a prefix before a collision. It unregisters
+// that prefix. Restore the complete old set or signal the worker to pause.
+static BCKeysResult replaceKeys(NSArray *plan) {
+    NSArray *previous = activeKeys ?: saved;
+    BOOL suspended = BCRecording() || BCPracticing();
+    BOOL ok = plan.count && bindKeys(plan);
+    if (!ok && previous && !activeKeys && !suspended) bindKeys(previous);
+    if (suspended && activeKeys) { saved = activeKeys; unbind(); }
+    if (ok) return BCKeysInstalled;
+    return activeKeys || (suspended && saved) ? BCKeysRetained : BCKeysLost;
+}
+
 NSString *BCInputRequest(NSString *op, NSString *body) {
     if ([op isEqual:@"restore-command-tab"]) {
         BCMainSync(^{ BCReleaseCommandTab(); });
@@ -160,27 +182,22 @@ NSString *BCInputRequest(NSString *op, NSString *body) {
     if ([op isEqual:@"key-plan"]) {
         __block NSArray *plan;
         BCMainSync(^{ plan = translated(BCParse(body)[@"keys"]); });
-        return BCJSON(plan);
+        return plan ? BCJSON(plan) : BCError(@"Custom shortcuts conflict or are unavailable on this keyboard");
     }
     if ([op isEqual:@"hotkeys"] || [op isEqual:@"try-hotkeys"]) {
         if (BCScene || !BCPort.worker || !AXIsProcessTrusted()) return BCError(@"Cannot register shortcuts");
-        __block BOOL ok;
+        __block BCKeysResult result;
         NSArray *keys = BCParse(body)[@"keys"];
         BCMainSync(^{
-            NSArray *previous = activeKeys ?: saved;
-            NSArray *plan = translated(keys);
-            // Input-source changes without a usable replacement keep the old
-            // registrations intact.
-            ok = plan.count ? bindKeys(plan) : (activeKeys.count != 0 && ![op isEqual:@"try-hotkeys"]);
-            if (!ok && [op isEqual:@"try-hotkeys"] && previous && !activeKeys && !bindKeys(previous))
-                BCPost(BC_SYSTEM, @"hotkey-loss");
-            if (ok) {
-                if ((BCRecording() || BCPracticing()) && activeKeys) { saved = activeKeys; unbind(); }
+            result = replaceKeys(translated(keys));
+            if (result == BCKeysInstalled) {
                 BCObserveStart();
                 BCEnablePointer();
             }
+            if (result == BCKeysLost && [op isEqual:@"try-hotkeys"]) BCPost(BC_SYSTEM, @"hotkey-loss");
         });
-        return ok ? @"" : BCError(@"Hotkeys unavailable");
+        if (result == BCKeysRetained && ![op isEqual:@"try-hotkeys"]) return @"previous";
+        return result == BCKeysInstalled ? @"" : BCError(@"Hotkeys unavailable");
     }
     if ([op isEqual:@"disable"]) {
         BCMainSync(^{
