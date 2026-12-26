@@ -15,16 +15,16 @@ pub struct CycleTiming {
     pub batch_means_ns: Vec<u64>
 }
 
-priv fn fixture_256() -> Survey {
+priv fn bench_input(count: u64) -> Survey {
     let left = rect(0, 0, 1000, 800)
     let right = rect(1000, 0, 1000, 800)
     let a = Display { id: "main-id", name: "Main", frame: left, is_main: true }
     let b = Display { id: "secondary-id", name: "Secondary", frame: right, is_main: false }
     let app = App { pid: 1, launched_at: 1 }
     let sample = Sample { id: app, bundle: "com.example.Benchmark" }
-    for id in 1..=256 {
+    for id in 1..=count {
         let w = Window { app, window_id: id.to_u32() }
-        let frame = rect(if id <= 128 { 50 } else { 1050 }, 20, 400, 300)
+        let frame = rect(if id <= count / 2 { 50 } else { 1050 }, 20, 400, 300)
         sample.windows.push(Reading { id: w, frame })
     }
     Survey { apps: [sample], screens: [Screen { display: a, bounds: left }, Screen { display: b, bounds: right }] }
@@ -50,9 +50,10 @@ priv fn iteration(mut st: Station, input: Survey, mut server: Map<Window, Rect>,
 }
 
 pub fn bench(args: Vec<str>) -> str needs { Bridge, Files } fails { Problem } {
+    if args.len() == 2 && args[1] == "--arrival" { return arrival_bench()? }
     let reuse = args.len() == 1
     if !reuse && (args.len() != 2 || args[1] != "--reconcile") { fail usage(help_text("bench")?) }
-    let input = fixture_256()
+    let input = bench_input(256)
     let server: Map<Window, Rect> = Map.new()
     for app in input.apps { for w in app.windows { server.insert(w.id, w.frame) } }
     let session = new_session(Config {}, input.screens, 1000)?
@@ -76,4 +77,53 @@ pub fn bench(args: Vec<str>) -> str needs { Bridge, Files } fails { Problem } {
         warmup_writes, measured_writes: st.backend.writes - warmup_writes,
         median_ns: times[4], batch_means_ns: times
     })
+}
+
+@derive(std.Json)
+pub struct ArrivalTiming {
+    pub arrivals: u64
+    pub measured_writes: u64
+    pub median_ns: u64
+    pub batch_means_ns: Vec<u64>
+}
+
+// Time one real change from an already tiled dual-display desktop. Keep
+// setup and the three independent postconditions outside the measured cycle.
+priv fn measure_arrival() -> u64 needs { Bridge, Files } fails { Problem } {
+    let input = bench_input(2)
+    let server: Map<Window, Rect> = Map.new()
+    for w in input.apps[0].windows { server.insert(w.id, w.frame) }
+    let session = new_session(Config {}, input.screens, 1000)?
+    let st = Station { session, backend: Desktop {}, dir: "", ledger: Ledger { path: "" } }
+    iteration(mut st, input, mut server, true)?
+    let app = input.apps[0].id
+    let created = Window { app, window_id: 3 }
+    let frame = rect(50, 20, 400, 300)
+    input.apps[0].windows.push(Reading { id: created, frame })
+    input.apps[0].focused = 3
+    input.frontmost = .Some(app)
+    input.focused = .Some(created)
+    server.insert(created, frame)
+    let baseline = st.backend.writes
+    let start = Files.nanos()
+    iteration(mut st, input, mut server, true)?
+    let elapsed = Files.nanos() - start
+    if st.backend.writes != baseline + 2 || st.failures != 0 || st.session.state.clients.len() != 3 ||
+        st.session.state.window(st.session.state.focused) != .Some(created) ||
+        server.lookup(Window { app, window_id: 1 }) != .Some(rect(0, 0, 500, 800)) ||
+        server.lookup(Window { app, window_id: 2 }) != .Some(rect(1000, 0, 1000, 800)) ||
+        server.lookup(created) != .Some(rect(500, 0, 500, 800)) { fail problem("arrival frame mismatch") }
+    elapsed
+}
+
+priv fn arrival_bench() -> str needs { Bridge, Files } fails { Problem } {
+    for _ in 0..10 { let _ = measure_arrival()? }
+    let means: Vec<u64> = []
+    for _ in 0..9 {
+        let elapsed: u64 = 0
+        for _ in 0..100 { elapsed += measure_arrival()? }
+        means.push(elapsed / 100)
+    }
+    means.sort()
+    std.json.encode_pretty(ArrivalTiming { arrivals: 900, measured_writes: 1800, median_ns: means[4], batch_means_ns: means })
 }

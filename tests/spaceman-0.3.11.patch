@@ -1,0 +1,174 @@
+--- a/src/control.rs
++++ b/src/control.rs
+@@ -256,5 +256,5 @@
+ }
+
+-fn parse_line(line: &str) -> Result<Command, String> {
++pub(crate) fn parse_line(line: &str) -> Result<Command, String> {
+     let trimmed = line.trim();
+     if let Some(rest) = trimmed.strip_prefix("move-workspace")
+--- a/src/app/tests/benchmarks.rs
++++ b/src/app/tests/benchmarks.rs
+@@ -152,2 +152,162 @@
+     }
+ }
++
++#[test]
++fn differential_reference_actions() {
++    let input = std::fs::read_to_string(std::env::var("TRACE_INPUT").unwrap()).unwrap();
++    let mut result = std::io::BufWriter::new(
++        std::fs::File::create(std::env::var("TRACE_OUTPUT").unwrap()).unwrap(),
++    );
++    for case in input.lines() {
++        use std::io::Write;
++        let spec: serde_json::Value = serde_json::from_str(case).unwrap();
++        let count = spec["n"].as_u64().unwrap() as u32;
++        let start = spec["focus"].as_u64().unwrap() as u32;
++        let config = Config::parse(spec["config"].as_str().unwrap_or("version=1\n")).unwrap();
++        let mut backend = benchmark_backend(count);
++        if start != 0 {
++            let w = backend
++                .frames
++                .keys()
++                .find(|window| window.window_id == start)
++                .unwrap()
++                .clone();
++            backend.focused = Some(w.clone());
++            backend.frontmost = Some(w.app.clone());
++            if let crate::AppObservation::Complete { focused, .. } =
++                &mut backend.observation.as_mut().unwrap().applications[0]
++            {
++                *focused = Some(w);
++            }
++        }
++        let mut displays = outputs();
++        if let Some(scan) = spec.get("desktop") {
++            let mut applications = Vec::new();
++            backend.frames.clear();
++            backend.focused = serde_json::from_value(scan["focused"].clone()).unwrap();
++            backend.frontmost = serde_json::from_value(scan["frontmost"].clone()).unwrap();
++            for app in scan["apps"].as_array().unwrap() {
++                let mut windows = Vec::new();
++                let mut observed_focus = None;
++                for sample in app["windows"].as_array().unwrap() {
++                    let id: crate::PhysicalWindowId =
++                        serde_json::from_value(sample["id"].clone()).unwrap();
++                    let frame: crate::Rect =
++                        serde_json::from_value(sample["frame"].clone()).unwrap();
++                    backend.frames.insert(id.clone(), frame);
++                    if Some(id.window_id as u64) == app["focused"].as_u64() {
++                        observed_focus = Some(id.clone());
++                    }
++                    windows.push(crate::ObservedWindow {
++                        id,
++                        frame,
++                        resizable: sample["resizable"].as_bool().unwrap_or(true),
++                        title: sample["title"].as_str().map(std::sync::Arc::from),
++                        document: None,
++                    });
++                }
++                applications.push(crate::AppObservation::Complete {
++                    app: crate::ObservedApplication {
++                        id: serde_json::from_value(app["id"].clone()).unwrap(),
++                        bundle_id: app["bundle"].as_str().unwrap().to_string(),
++                    },
++                    windows,
++                    focused: observed_focus,
++                });
++            }
++            backend.observation.as_mut().unwrap().applications = applications;
++            displays = macos::DisplayOutputs::new(
++                scan["screens"]
++                    .as_array()
++                    .unwrap()
++                    .iter()
++                    .map(|s| {
++                        let d = &s["display"];
++                        macos::DisplayOutput {
++                            id: d["id"].as_str().unwrap().to_string(),
++                            name: d["name"].as_str().unwrap().to_string(),
++                            frame: serde_json::from_value(d["frame"].clone()).unwrap(),
++                            is_main: d["is_main"].as_bool().unwrap(),
++                        }
++                    })
++                    .collect(),
++            )
++            .unwrap();
++        }
++        let outputs_for_case = || displays.clone();
++        let scope = ManagementScope::parse(spec["scope"].as_str().unwrap_or("both")).unwrap();
++        let mut rt =
++            WorkspaceRuntime::with_backend_and_config(scope, backend, HashMap::new(), config);
++        let cancelled = AtomicBool::new(false);
++        rt.cycle(outputs_for_case(), &cancelled).unwrap();
++        let mut logs = vec![serde_json::to_value(rt.debug_state(&outputs_for_case())).unwrap()];
++        for action in spec["commands"].as_array().unwrap() {
++            let command = crate::control::parse_line(action.as_str().unwrap()).unwrap();
++            let crate::control::Command::Queue(a) = command else {
++                panic!("wrong command")
++            };
++            let accepted = matches!(
++                rt.execute(WorkerCommand::Action(a, outputs_for_case()), &cancelled),
++                Some(WorkerResult::Status { result: Ok(_), .. })
++            );
++            let mut state = serde_json::to_value(rt.debug_state(&outputs_for_case())).unwrap();
++            state["successful"] = accepted.into();
++            logs.push(state);
++        }
++        writeln!(result, "{}", serde_json::to_string(&logs).unwrap()).unwrap();
++    }
++}
++
++#[test]
++#[ignore]
++fn measure_visible_arrival() {
++    let cancelled = AtomicBool::new(false);
++    let mut means = Vec::new();
++    for batch in 0..10 {
++        let count = if batch == 0 { 10 } else { 100 };
++        let mut nanos = 0;
++        for _ in 0..count {
++            let mut rt = runtime(benchmark_backend(2));
++            rt.cycle(outputs(), &cancelled).unwrap();
++            let created = window(3);
++            rt.backend.frames.insert(created.clone(), frame(50));
++            rt.backend.focused = Some(created.clone());
++            rt.backend.frontmost = Some(created.app.clone());
++            let snapshot = rt.backend.observation.as_mut().unwrap();
++            if let crate::AppObservation::Complete {
++                windows, focused, ..
++            } = &mut snapshot.applications[0]
++            {
++                *focused = Some(created.clone());
++                windows.push(crate::ObservedWindow {
++                    id: created,
++                    frame: frame(50),
++                    resizable: true,
++                    title: None,
++                    document: None,
++                });
++            }
++            let start = Instant::now();
++            std::hint::black_box(rt.cycle(outputs(), &cancelled).unwrap());
++            nanos += start.elapsed().as_nanos();
++            assert_eq!(rt.backend.frames.len(), 3);
++            for (id, x, width) in [(1, 0, 500), (2, 1000, 1000), (3, 500, 500)] {
++                assert_eq!(
++                    rt.backend.frames[&window(id)],
++                    crate::Rect {
++                        x,
++                        y: 0,
++                        width,
++                        height: 800
++                    }
++                );
++            }
++            assert_eq!(rt.backend.focused, Some(window(3)));
++        }
++        if batch != 0 {
++            means.push(nanos / count);
++        }
++    }
++    means.sort_unstable();
++    println!("METRIC arrival_ns={}", means[4]);
++}

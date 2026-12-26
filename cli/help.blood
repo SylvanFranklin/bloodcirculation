@@ -34,7 +34,8 @@ Live Agent Control:
 
 Diagnostics & Testing:
   doctor [hours]             Summarize the arrangement journal
-  bench [--reconcile]        Time 256 simulated windows across two displays
+  bench [--reconcile|--arrival]
+                             Time simulated tiling cycles across two displays
   key-plan                   Inspect physical key translations without registering them
   simulate FILE [--step]     Run a sandbox desktop through the control socket
   --playground [pane]        Open read-only previews with sample windows
@@ -58,12 +59,13 @@ The default source is Spaceman's Application Support directory, then ~/.config/s
 Use --dry-run to validate and report counts without writing."##
         "agent" => "Start the menu bar agent. Use bloodcirculation ctl quit to restore windows and exit."
         "simulate" => "Usage: bloodcirculation simulate <desktop.json> [--step]\n\n--step disables idle scans after startup. Use ctl retile to request one."
-        "bench" => r##"Time a steady desktop of 256 simulated windows on two displays.
+        "bench" => r##"Time a steady desktop of 256 windows or a new tile on a two-display desktop.
 
-Usage: bloodcirculation bench [--reconcile]
+Usage: bloodcirculation bench [--reconcile|--arrival]
 
 Use --reconcile to repeat observation and layout even when a complete survey
-matches the previous one. Both modes take fresh samples on every cycle.
+matches the previous one. Use --arrival to time a third window appearing
+on the main display. All modes take fresh samples on every cycle.
 No real windows are observed or changed."##
         "key-plan" => "List translated key codes and modifier masks without registering any shortcuts."
         "--playground" | "--render" => "Preview settings, switcher, overlay, hud and hud-layouts with sample data."
