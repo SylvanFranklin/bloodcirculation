@@ -1,7 +1,7 @@
 namespace bloodcirculation
 
 test "Spaceman observation and model wire format" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files } {
         let text = std.sys.Fs.read_text("tests/fixtures/ghostty-tab-replacement.json")?
         let fixture: Replay = std.json.decode(text)?
         assert fixture.observations.len() == 2
@@ -21,7 +21,7 @@ test "Spaceman observation and model wire format" {
 }
 
 test "replay preserves Ghostty slot, app and decisions" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files } {
         let text = std.sys.Fs.read_text("tests/fixtures/ghostty-tab-replacement.json")?
         let f: Replay = std.json.decode(text)?
         let t = replay(move f)?
@@ -34,7 +34,7 @@ test "replay preserves Ghostty slot, app and decisions" {
 }
 
 test "CLI reads fixture and returns a transcript" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files } {
         let json = command(["replay", "tests/fixtures/ghostty-tab-replacement.json"])?
         let decoded: Transcript = std.json.decode(json)?
         assert decoded.steps.len() == 2

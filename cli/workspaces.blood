@@ -1,0 +1,108 @@
+namespace bloodcirculation
+
+@derive(std.Json)
+priv struct WorkspaceInfo {
+    pub workspace: Address
+    pub monitor: str
+    pub default_monitor: str
+    pub configured: bool
+    @std.Json(omit_empty)
+    pub launch: Option<str> = .None
+}
+
+priv fn pad(s: str, width: u64) -> str {
+    if s.len() >= width { return s.clone() }
+    "$s${std.text.repeat(" ", width - s.len())}"
+}
+
+priv fn list_assignments(d: Document, json: bool) -> str {
+    let entries: Vec<WorkspaceInfo> = []
+    let lines: Vec<str> = []
+    for id in 1..=LAST_LETTER {
+        if !d.config.enabled(id) { continue }
+        let fallback = default_monitor(id)
+        let monitor = d.config.monitor(id)
+        let launch = d.config.launch(id)
+        let has_monitor = false
+        if d.config.assignment(id) is .Some(i) { has_monitor = d.config.workspaces[i].monitor.is_some() }
+        if json {
+            entries.push(WorkspaceInfo {
+                workspace: address(id), monitor, default_monitor: fallback, configured: has_monitor || !launch.is_empty(),
+                launch: if launch.is_empty() { .None } else { .Some(launch) }
+            })
+        } else {
+            let note = if has_monitor { "(configured; default: $fallback)" } else { "(default)" }
+            let extra = if launch.is_empty() { "" } else { "  launch=$launch" }
+            lines.push("${pad(label(id), 3)} ${pad(monitor, 12)} $note$extra")
+        }
+    }
+    if json { return pretty("{\"path\":${quoted(d.path)},\"workspaces\":${std.json.encode(entries)}}") }
+    std.text.join(lines, "\n")
+}
+
+pub fn change_assignment(mut d: Document, id: u64, key: str, value: str) -> bool fails { Problem } {
+    let fallback = default_monitor(id)
+    if d.config.assignment(id) is .Some(i) {
+        let existing = d.config.workspaces[i].clone()
+        let current = if key == "monitor" { existing.monitor.clone() } else { existing.launch.clone() }
+        let path = "workspaces[$i]"
+        if !value.is_empty() {
+            if current == .Some(value.clone()) { return false }
+            set_path(mut d, "$path.$key", quoted(value))?
+        } else if current.is_none() { return false }
+        else if existing.monitor.is_some() && existing.launch.is_some() {
+            set_path(mut d, "$path.$key", "")?
+        } else if id <= 10 || d.config.routed(id) {
+            set_path(mut d, path, "")?
+        } else {
+            // Clearing the only field of a named workspace must keep its letter enabled.
+            if key == "monitor" && current == .Some(fallback.clone()) { return false }
+            set_path(mut d, "$path.monitor", quoted(fallback))?
+            if key == "launch" { set_path(mut d, "$path.launch", "")? }
+        }
+    } else {
+        if value.is_empty() { return false }
+        let item = Assignment { workspace: address(id) }
+        if key == "monitor" { item.monitor = .Some(value.clone()) }
+        else { item.launch = .Some(value.clone()) }
+        let n = d.config.workspaces.len()
+        d.source = insert_table(d.source, "workspaces", n, n, assignment_body(item, "\n"), assignment_body(item, ", "))?
+    }
+    true
+}
+
+pub fn workspaces_action(mut d: Document, args: Vec<str>, json: bool) -> str fails { Problem } {
+    let sub = args.get(0) ?? ""
+    if sub == "list" && args.len() == 1 { return list_assignments(d, json) }
+    let n = args.len()
+    if !((sub == "clear" && n == 2) || ((sub == "assign" || sub == "launch") && n == 3)) {
+        fail problem("usage: bloodcirculation workspaces <list|assign|launch|clear> [--json]")
+    }
+    let swapped = sub == "launch" && args[1] == "--clear"
+    let id = workspace(if swapped { args[2].clone() } else { args[1].clone() })?
+    let name = label(id)
+    let prefix = "{\"path\":${quoted(d.path)},\"workspace\":${std.json.encode(address(id))}"
+    let clear = sub == "clear" || (sub == "launch" && (swapped || args[2] == "--clear"))
+    let value = if clear { "" } else { args[2].clone() }
+    if !clear && (value.trim().is_empty() || (sub == "launch" && !valid_bundle(value))) {
+        fail problem("invalid workspace $sub value")
+    }
+    let changed = change_assignment(mut d, id, if sub == "launch" { "launch" } else { "monitor" }, value)?
+    if sub == "assign" {
+        if json { return pretty("$prefix,\"monitor\":${quoted(value)}}") }
+        return "assigned workspace $name -> $value"
+    }
+    if sub == "clear" {
+        let fallback = default_monitor(id)
+        if json { return pretty("$prefix,\"cleared\":$changed,\"monitor\":${quoted(fallback)}}") }
+        if changed { return "cleared workspace $name (default: $fallback)" }
+        return "workspace $name already uses default ($fallback)"
+    }
+    if clear {
+        if json { return pretty("$prefix,\"launch\":null,\"cleared\":$changed}") }
+        if changed { return "cleared workspace $name launch" }
+        return "workspace $name has no launch app configured"
+    }
+    if json { return pretty("$prefix,\"launch\":${quoted(value)}}") }
+    "set workspace $name launch -> $value"
+}

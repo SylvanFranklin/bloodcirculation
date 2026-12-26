@@ -1,0 +1,25 @@
+namespace bloodcirculation
+
+test "TOML edits keep unrelated comments and drop empty tables" {
+    let before = "version=1\n\n# kept\n\n[settings]\n# attached\nhud = false # tail\n"
+    let next = set_key(before, "settings.hud", "true")?
+    assert next == before.replace("false", "true")
+    let reset = delete_key(next, "settings.hud")?
+    assert !reset.contains("[settings]") && !reset.contains("attached") && reset.contains("# kept")
+    assert parse_config(reset)?.settings.hud
+    let third = set_key(reset, "settings.gaps.inner", "7")?
+    assert parse_config(third)?.settings.gaps.inner == 7
+}
+
+test "insert ordered rules and preserve CRLF and inline arrays" {
+    let r = Rule { title: .Some("Work — file"), action: "route", workspace: .Some(address(23)) }
+    for text in ["version=1\r\n\r\n# old\r\n[[rules]]\r\ntitle = 'Old'\r\naction='ignore'\r\n",
+                 "version=1\nrules=[{title='Old', action='ignore'}]\n"] {
+        let next = insert_table(text, "rules", 0, 1, rule_body(r, "\n"), rule_body(r, ", "))?
+        let cfg = parse_config(next)?
+        assert cfg.rules[0].workspace == .Some(address(23)) && cfg.rules[1].action == "ignore"
+        let removed = delete_key(next, "rules[0]")?
+        assert parse_config(removed)?.rules.len() == 1
+        if text.contains("\r\n") { assert removed.contains("# old") && !next.replace("\r\n", "").contains("\n") }
+    }
+}

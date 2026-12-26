@@ -2,5 +2,13 @@ Package {
     name: "bloodcirculation"
     version: "0.1.0"
     entry: "bloodcirculation.main"
+    toolchain: "0.0.22"
+    ffi: Ffi {
+        symbols: ["bc_*"]
+        macos: Link {
+            c_sources: ["platform/files.c"]
+            c_flags: ["-std=gnu11", "-Wall", "-Wextra"]
+        }
+    }
     deps: [Dep { name: "toml", source: .Blood }]
 }

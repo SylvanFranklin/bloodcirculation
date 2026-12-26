@@ -1,0 +1,114 @@
+namespace bloodcirculation
+
+pub fn field_json(object: str, key: str) -> str {
+    let c = std.json.Cursor.new(object)
+    let .Ok(f) = try c.field(key) else { return "" }
+    let .Ok(raw) = try f.raw() else { return "" }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+pub fn setting_json(c: Config, name: str) -> str fails { Problem } {
+    if name.starts_with("labs.") && lab_keys().contains(name[5..]) { return std.json.encode(c.lab(name[5..])) }
+    if name == "gaps.outer" { return std.json.encode(c.outer ?? 0) }
+    if name.starts_with("gaps.") && gap_keys().contains(name[5..]) {
+        return field_json(std.json.encode(c.settings.gaps), name[5..])
+    }
+    if setting_keys().contains(name) { return field_json(std.json.encode(c.settings), name) }
+    fail problem("unknown setting ${quoted(name)}")
+}
+
+pub fn setting_value(c: Config, name: str, value: str) -> str fails { Problem } {
+    let current = setting_json(c, name)?
+    if current == "true" || current == "false" {
+        if value != "true" && value != "false" { fail problem("$name requires true or false") }
+        if name.starts_with("labs.") && value == "false" { return "" }
+        return value.clone()
+    }
+    if current.starts_with("\"") {
+        if !choice_keys(name).contains(value) { fail problem("invalid value for $name") }
+        return quoted(value)
+    }
+    let n = std.num.parse_i64(value) ?? -1
+    if n < 0 { fail problem("expected a non-negative integer for $name") }
+    if n == 0 && (name.starts_with("single_window_max") || name.starts_with("gaps.")) {
+        if c.outer.is_none() || name == "gaps.outer" || name == "gaps.inner" || !name.starts_with("gaps.") {
+            return ""
+        }
+    }
+    "$n"
+}
+
+pub fn effective_json(c: Config, path: str, exists: bool) -> str {
+    let out = "{\"path\":${quoted(path)},\"exists\":$exists,\"version\":1,\"settings\":${std.json.encode(c.settings)}"
+    if c.labs.len() > 0 { out.push(",\"labs\":${std.json.encode(c.labs)}") }
+    let shortcuts = std.json.encode(c.shortcuts)
+    if shortcuts != "{}" { out.push(",\"shortcuts\":$shortcuts") }
+    out.push(",\"rules\":${std.json.encode(c.rules)},\"workspaces\":${std.json.encode(c.workspaces)}}")
+    out
+}
+
+priv fn setting_lines(mut out: str, json: str, keys: [str]) {
+    for key in keys {
+        let val = field_json(json, key)
+        if !val.is_empty() { out.push("$key = $val\n") }
+    }
+}
+
+pub fn effective_toml(c: Config) -> str {
+    let settings = std.json.encode(c.settings)
+    let out = "version = 1\n\n[settings]\n"
+    setting_lines(mut out, settings, setting_keys())
+    out.push("workspace_order = ${std.json.encode(c.settings.workspace_order).replace(",", ", ")}\n")
+    out.push("\n[settings.gaps]\n")
+    setting_lines(mut out, std.json.encode(c.settings.gaps), gap_keys())
+    if c.labs.len() > 0 {
+        out.push("\n[labs]\n")
+        setting_lines(mut out, std.json.encode(c.labs), lab_keys())
+    }
+    for r in c.rules { out.push("\n[[rules]]\n${rule_body(r, "\n")}\n") }
+    for a in c.workspaces { out.push("\n[[workspaces]]\n${assignment_body(a, "\n")}\n") }
+    let shortcuts = std.json.encode(c.shortcuts)
+    if shortcuts != "{}" {
+        out.push("\n[shortcuts]\n")
+        setting_lines(mut out, shortcuts, ["defaults", "modifier", "option_click_keep_visible"])
+        if c.shortcuts.bindings.len() > 0 {
+            out.push("\n[shortcuts.bindings]\n")
+            let keys: Vec<str> = []
+            for k in c.shortcuts.bindings.keys_view() { keys.push(k.clone()) }
+            keys.sort()
+            for k in keys { out.push("${quoted(k)} = ${quoted(c.shortcuts.bindings.get(k) ?? "")}\n") }
+        }
+    }
+    out.trim_end()
+}
+
+pub fn config_action(mut d: Document, args: Vec<str>, json: bool) -> str fails { Problem } {
+    let cmd = args.get(0) ?? ""
+    let path = quoted(d.path)
+    if cmd == "check" && args.len() <= 2 {
+        if json { return pretty("{\"path\":$path,\"exists\":${d.exists},\"valid\":true}") }
+        return "configuration is valid"
+    }
+    if cmd == "show" && args.len() == 1 {
+        if json { return pretty(effective_json(d.config, d.path, d.exists)) }
+        return effective_toml(d.config)
+    }
+    if !(((cmd == "get" || cmd == "reset") && args.len() == 2) || (cmd == "set" && args.len() == 3)) {
+        fail problem("usage: bloodcirculation config <path|show|get|set|reset|check> [--json]")
+    }
+    let key = if args[1].starts_with("settings.") { args[1][9..].clone() } else { args[1].clone() }
+    let value = setting_json(d.config, key)?
+    if cmd != "get" {
+        let target = if key.starts_with("labs.") { key.clone() } else { "settings.$key" }
+        let raw = if cmd == "reset" { "" } else { setting_value(d.config, key, args[2])? }
+        if key == "trackpad_swipe_fingers" { set_path(mut d, "labs.four_finger_swipe", "")? }
+        set_path(mut d, target, raw)?
+        value = setting_json(parse_config(d.source)?, key)?
+    }
+    if json {
+        let first = if cmd == "get" { "" } else { "\"path\":$path," }
+        return pretty("{$first\"key\":${quoted(key)},\"value\":$value}")
+    }
+    let displayed: str = std.json.decode(value) ?? value.clone()
+    if cmd == "get" { displayed } else { "$cmd $key = $displayed" }
+}

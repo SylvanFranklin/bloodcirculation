@@ -1,0 +1,177 @@
+namespace bloodcirculation
+
+// Mutate an in-memory copy, validate the complete result, and replace only
+// when the on-disk contents still match. All writers use this path.
+pub struct Document {
+    pub path: str
+    pub exists: bool
+    pub source: str
+    pub config: Config
+}
+
+pub fn open_document(path: str) -> Document needs { std.sys.Fs } fails { Problem } {
+    let exists = file_exists(path)?
+    let source = if exists { read_text(path)? } else { "version = 1\n" }
+    let config = parse_config(source)?
+    Document { path: path.clone(), exists, source, config }
+}
+
+pub fn Document.commit(d: Document, before: str) needs { std.sys.Fs, Files } fails { Problem } {
+    if d.source == before { return }
+    let _ = parse_config(d.source)?
+    let parent = std.path.parent(d.path) ?? "."
+    if !d.exists && !parent.is_empty() { ensure_directory(parent)? }
+    atomic(d.path, d.source, before, if d.exists { 1 } else { 2 })?
+}
+
+pub fn quoted(s: str) -> str {
+    // JSON string escapes are valid TOML basic-string escapes. DEL must be escaped in TOML.
+    std.json.encode(s).replace("\x7f", "\\u007f")
+}
+
+pub fn pretty(json: str) -> str { std.json.format_pretty(json) ?? json.clone() }
+
+pub fn replace_bytes(text: str, start: u64, end: u64, replacement: str) -> str {
+    let out = text[0..start].clone()
+    out.push(replacement)
+    out.push(text[end..])
+    out
+}
+
+pub fn set_key(source: str, path: str, raw: str) -> str fails { Problem } {
+    let .Ok(text) = try toml.set_value_with(source, path, raw, .V1_1) else {
+        fail problem("could not write TOML key $path")
+    }
+    text
+}
+
+priv fn attached_start(src: str, offset: u64) -> u64 {
+    let start = offset
+    while start > 0 && src.byte(start - 1) == '\n' {
+        let i = start - 1
+        while i > 0 && src.byte(i - 1) != '\n' { i -= 1 }
+        if !src[i..start].trim().starts_with("#") { break }
+        start = i
+    }
+    start
+}
+
+pub fn cst(source: str) -> toml.CstDoc fails { Problem } {
+    let .Ok(tree) = try toml.parse_cst_bytes_with(source, .V1_1) else { fail problem("invalid TOML") }
+    tree
+}
+
+priv fn section_path(sec: toml.CstSection) -> str {
+    let parts: Vec<str> = []
+    for a in sec.addr {
+        if a.aot_index is .Some(i) { parts.push("${a.key}[$i]") }
+        else { parts.push(a.key.clone()) }
+    }
+    std.text.join(parts, ".")
+}
+
+priv fn without_attached(source: str, path: str) -> str fails { Problem } {
+    let tree = cst(source)?
+    for sec in tree.sections {
+        let section = section_path(sec)
+        let start = sec.header_line_span.start
+        if section == path { return replace_bytes(source, attached_start(source, start), start, "") }
+        for item in sec.items {
+            if item is .Entry(entry) {
+                let name = section.clone()
+                for key in entry.keys {
+                    if !name.is_empty() { name.push(".") }
+                    name.push(key.name)
+                }
+                if name == path {
+                    let pos = entry.line_span.start
+                    return replace_bytes(source, attached_start(source, pos), pos, "")
+                }
+            }
+        }
+    }
+    source.clone()
+}
+
+priv fn remove_key(source: str, path: str) -> str fails { Problem } {
+    let cleaned = without_attached(source, path)?
+    let .Ok(text) = try toml.delete_path_with(cleaned, path, true, .V1_1) else {
+        fail problem("could not remove TOML key $path")
+    }
+    text
+}
+
+pub fn delete_key(source: str, path: str) -> str fails { Problem } {
+    let text = remove_key(source, path)?
+    if text == source { return text }
+    for name in ["settings.gaps", "shortcuts.bindings", "settings", "shortcuts", "labs"] {
+        if !path.starts_with("$name.") { continue }
+        let .Ok(doc) = try toml.parse(text) else { fail problem("invalid edit to $path") }
+        let .Some(table) = toml.Value.query(move doc, name) ?? .None else { continue }
+        if table is .Table(entries) && entries.is_empty() { text = remove_key(text, name)? }
+    }
+    text
+}
+
+pub fn append_section(text: str, section: str) -> str {
+    let eol = if text.contains("\r\n") { "\r\n" } else { "\n" }
+    let out = text.clone()
+    if !out.is_empty() && !out.ends_with("\n") { out.push(eol) }
+    if !out.is_empty() && !out.ends_with("$eol$eol") { out.push(eol) }
+    out.push(section.replace("\n", eol))
+    if !out.ends_with("\n") { out.push(eol) }
+    out
+}
+
+pub fn rule_body(r: Rule, separator: str) -> str {
+    let lines: Vec<str> = []
+    if r.bundle_id is .Some(v) { lines.push("bundle_id = ${quoted(v)}") }
+    if r.title is .Some(v) { lines.push("title = ${quoted(v)}") }
+    if r.title_contains is .Some(v) { lines.push("title_contains = ${quoted(v)}") }
+    lines.push("action = ${quoted(r.action)}")
+    if r.workspace is .Some(v) { lines.push("workspace = ${std.json.encode(v)}") }
+    if r.windows is .Some(v) { lines.push("windows = ${quoted(v)}") }
+    std.text.join(lines, separator)
+}
+
+pub fn assignment_body(a: Assignment, separator: str) -> str {
+    let lines: Vec<str> = ["workspace = ${std.json.encode(a.workspace)}"]
+    if a.monitor is .Some(v) { lines.push("monitor = ${quoted(v)}") }
+    if a.launch is .Some(v) { lines.push("launch = ${quoted(v)}") }
+    std.text.join(lines, separator)
+}
+
+// Insertion before the next rule also leaves that rule's own comments in place.
+// Inline arrays stay inline, including the table's original trailing comma.
+pub fn insert_table(text: str, name: str, index: u64, count: u64, body: str, inline_body: str) -> str fails { Problem } {
+    let tree = cst(text)?
+    let eol = if tree.crlf { "\r\n" } else { "\n" }
+    let section = "[[$name]]\n$body\n"
+    for sec in tree.sections {
+        if section_path(sec) == "$name[$index]" {
+            let at = attached_start(text, sec.header_line_span.start)
+            return replace_bytes(text, at, at, "$section\n".replace("\n", eol))
+        }
+        if !sec.addr.is_empty() { continue }
+        for item in sec.items {
+            if item is .Entry(entry) && entry.keys.len() == 1 && entry.keys[0].name == name &&
+                entry.value is .Array(arr) {
+                let raw = "{ $inline_body }"
+                if index < arr.items.len() {
+                    let at = arr.items[index].value_span.start
+                    return replace_bytes(text, at, at, "$raw, ")
+                }
+                let at = arr.span.end - 1
+                let comma = if count > 0 && arr.items[count - 1].comma_span.is_none() { ", " } else { "" }
+                return replace_bytes(text, at, at, "$comma$raw")
+            }
+        }
+    }
+    if index != count { fail problem("could not locate $name entry") }
+    append_section(text, section)
+}
+
+pub fn set_path(mut d: Document, key: str, raw: str) fails { Problem } {
+    if raw.is_empty() { d.source = delete_key(d.source, key)? }
+    else { d.source = set_key(d.source, key, raw)? }
+}

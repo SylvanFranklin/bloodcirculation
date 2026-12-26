@@ -1,0 +1,44 @@
+namespace bloodcirculation
+
+pub fn edit_at(path: str, group: str, raw: Vec<str>) -> str needs { std.sys.Fs, Files } fails { Problem } {
+    let args: Vec<str> = []
+    let json = false
+    let options = true
+    let literal = false
+    for token in raw {
+        if !literal && options && token == "--" { options = false; continue }
+        if !literal && options && token == "--json" { json = true; continue }
+        if !literal && options && (token == "-h" || token == "--help") { return help_text(group)? }
+        literal = !literal && group == "rules" && (token == "--app" || token == "--bundle-id" ||
+            token == "--title" || token == "--title-contains" || token == "--workspace" ||
+            token == "--windows" || token == "--position")
+        args.push(token.clone())
+    }
+    if args.is_empty() { fail usage(help_text(group)?) }
+    if group == "config" && args[0] == "path" && args.len() == 1 {
+        if json { return pretty("{\"path\":${quoted(path)},\"exists\":${file_exists(path)?}}") }
+        return path.clone()
+    }
+    let explicit = group == "config" && args[0] == "check" && args.len() == 2
+    let target = if explicit { args[1].clone() } else { path.clone() }
+    if explicit && !file_exists(target)? { fail problem("failed to read $target") }
+    for attempt in 0..5 {
+        let d = open_document(target)?
+        let old = d.source.clone()
+        let result = match group {
+            "config" => config_action(mut d, args, json)?
+            "rules" => rules_action(mut d, args, json)?
+            "workspaces" => workspaces_action(mut d, args, json)?
+            _ => fail problem("unknown command $group")
+        }
+        if old == d.source { return result }
+        let outcome = try d.commit(old)
+        if outcome is .Ok(_) { return result }
+        if outcome is .Err(err) {
+            if attempt >= 4 || !(err.message.contains("system error 35") || err.message.contains("system error 17")) {
+                fail err.clone()
+            }
+        }
+    }
+    fail problem("config changed during edit")
+}

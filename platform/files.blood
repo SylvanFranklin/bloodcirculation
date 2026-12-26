@@ -1,0 +1,43 @@
+namespace bloodcirculation
+
+pub extern service Files {
+    fn atomic(path: [u8], data: [u8], old: [u8], mode: i32) -> i32 = "bc_atomic"
+    fn mtime(path: [u8]) -> u64 = "bc_mtime"
+    fn secure(path: [u8]) -> i32 = "bc_private"
+    fn unlink(path: [u8]) -> i32 = "bc_unlink"
+    fn append(path: [u8], data: [u8], limit: u64) -> i32 = "bc_append"
+    fn millis(wall: i32) -> u64 = "bc_millis"
+}
+
+pub fn support() -> str needs { std.sys.Env } fails { Problem } {
+    if std.sys.Env.var("BLOODCIRCULATION_APPLICATION_SUPPORT") is .Some(p) && !p.is_empty() { return p.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail problem("HOME is unavailable") }
+    "$home/Library/Application Support/bloodcirculation"
+}
+
+pub fn config_path() -> str needs { std.sys.Env } fails { Problem } {
+    if std.sys.Env.var("BLOODCIRCULATION_CONFIG") is .Some(p) && !p.is_empty() { return p.clone() }
+    "${support()?}/config.toml"
+}
+
+pub fn ensure_directory(path: str) needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.make_dir_all(path) catch { std.sys.IoError { .. } => fail problem("cannot create directory $path") }
+}
+
+pub fn secure_support(dir: str) needs { std.sys.Fs, Files } fails { Problem } {
+    ensure_directory(dir)?
+    if Files.secure(dir) != 0 { fail problem("application support must be a private directory") }
+}
+
+pub fn atomic(path: str, data: str, old: str, mode: i32) needs { Files } fails { Problem } {
+    let rc = Files.atomic(path, data, old, mode)
+    if rc != 0 { fail problem("failed to commit $path (system error $rc)") }
+}
+
+pub fn save_state(path: str, data: str) needs { Files } fails { Problem } {
+    atomic(path, data, "", 0)?
+}
+
+pub fn file_exists(path: str) -> bool needs { std.sys.Fs } fails { Problem } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail problem("cannot inspect $path") }
+}

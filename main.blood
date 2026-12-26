@@ -16,12 +16,15 @@ pub fn run_replay(text: str) -> str fails { Problem } {
     std.json.encode_pretty(replay(move fixture)?)
 }
 
-pub fn command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Problem } {
+pub fn command(args: Vec<str>) -> str needs { std.sys.Fs, std.sys.Env, Files } fails { Problem } {
     let .Some(cmd) = args.get_view(0) else { fail usage(help_text("")?) }
     let rest = args.slice(1, args.len())
     if cmd == "-h" || cmd == "--help" { return help_text("")? }
     if cmd == "-V" || cmd == "--version" { return "bloodcirculation $VERSION" }
     if cmd == "help" { return help_text(rest.get(0) ?? "")? }
+    if cmd == "config" || cmd == "rules" || cmd == "workspaces" {
+        return edit_at(config_path()?, cmd, rest)?
+    }
     if rest.contains("--help") || rest.contains("-h") || (cmd == "ctl" && (rest.get(0) ?? "") == "help") {
         return help_text(cmd)?
     }
@@ -34,7 +37,7 @@ pub fn command(args: Vec<str>) -> str needs { std.sys.Fs } fails { Problem } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files } {
         let result = command(std.os.args()) catch {
             Problem { message, code } => {
                 std.sys.Stdio.eprintln(message)
