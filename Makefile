@@ -54,3 +54,8 @@ archive: app
 
 clean:
 	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/scenes
+
+.PHONY: frame-test
+frame-test: $(NATIVE)
+	clang $(FLAGS) tools/frames.m -Lbuild -lCirculation -Wl,-rpath,@loader_path $(LIBS) -o build/frames
+	build/frames
