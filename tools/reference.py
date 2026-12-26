@@ -10,6 +10,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import random
 import re
 import shutil
 import statistics
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 import tomllib
 
-from actions import EXE, ROOT, canonical
+from actions import EXE, ROOT, canonical, check, desktop
 
 PATCH = ROOT / "tests/spaceman-0.3.11.patch"
 RECORDS = ROOT / "tests/fixtures/reference.jsonl.gz"
@@ -89,6 +90,93 @@ def verify(exe, tmp, env):
     print(f"Upstream FakeBackend reproduced {count} traces and {states} states", flush=True)
 
 
+def configured_cases(config, frames):
+    """Feed the unmodified config to both engines with synthetic window IDs."""
+    doc = tomllib.loads(config)
+    chords = [v.strip() for v in doc.get("shortcuts", {}).get("bindings", {}).values()
+              if v.strip() != "none"]
+    if chords:
+        for count in [4, 8, 12]:
+            for focus in [1, count]:
+                for action in chords:
+                    yield dict(n=count, focus=focus, commands=[action])
+        rng = random.Random(310)
+        for _ in range(220):
+            count = rng.choice([2, 4, 6, 8, 10, 12])
+            yield dict(n=count, focus=rng.randint(1, count), commands=rng.choices(chords, k=15))
+
+    # Exercise each match on either side with focus both on and off the app.
+    # The second window is deliberately left untitled to check title filters.
+    for rule in doc.get("rules", []):
+        for side in range(len(frames)):
+            for focus in (3, side * 4 + 1):
+                scan = desktop(8, 0)
+                scan["screens"] = scan["screens"][:len(frames)]
+                for screen, frame in zip(scan["screens"], frames, strict=True):
+                    screen["bounds"] = screen["display"]["frame"] = frame
+                apps = []
+                for i in range(4):
+                    identity = dict(pid=i+1, launched_at=i+1)
+                    app = dict(id=identity, bundle=f"org.example.Fixture{i}", windows=[])
+                    apps.append(app)
+                    frame = frames[min(i//2, len(frames)-1)]
+                    for n in [i*2+1, i*2+2]:
+                        w = dict(window_id=n, app=identity)
+                        pos = dict(x=frame["x"]+70, y=frame["y"]+70, width=400, height=310)
+                        app["windows"].append(dict(id=w, frame=pos))
+                        if n == focus:
+                            scan.update(focused=w, frontmost=identity)
+                            app["focused"] = n
+                scan["apps"] = apps
+                subject = apps[side*2]
+                subject["bundle"] = rule.get("bundle_id", subject["bundle"])
+                if "title" in rule:
+                    subject["windows"][0]["title"] = rule["title"]
+                elif "title_contains" in rule:
+                    subject["windows"][0]["title"] = "Example " + rule["title_contains"]
+                commands = [f"switch {rule.get('workspace', 2)}", "focus next", "balance",
+                            "focus prev", "switch 6", "switch 1", "back-and-forth"]
+                yield dict(n=8, focus=focus, desktop=scan, commands=commands)
+
+
+def verify_config(exe, tmp, env, path, use_displays):
+    # Private rules and titles stay in the temporary directory. Never publish
+    # them as golden fixtures, include them in timings or print a state diff.
+    data = path.read_text()
+    if use_displays:
+        screens = json.loads(subprocess.check_output([EXE, "displays"], env=env))
+        screens.sort(key=lambda screen: not screen["is_main"])
+        frames = [screen["frame"] for screen in screens[:2]]
+    else:
+        frames = [screen["bounds"] for screen in desktop(2, 0)["screens"]]
+    cases = list(configured_cases(data, frames))
+    if not cases:
+        raise ValueError("The config contains no explicit shortcut commands or rules to compare")
+    src, out = tmp / "config-input.jsonl", tmp / "config-result.jsonl"
+    with src.open("w") as stream:
+        for case in cases:
+            print(json.dumps(dict(case, config=data)), file=stream)
+    try:
+        test(exe, tmp, dict(env, TRACE_INPUT=str(src), TRACE_OUTPUT=str(out)),
+             "differential_reference_actions")
+    except RuntimeError:
+        raise RuntimeError("Spaceman did not accept the optional config comparison") from None
+    counts = {"bindings": [0, 0], "rules": [0, 0]}
+    with out.open() as lines:
+        for case, row in zip(cases, lines, strict=True):
+            group = "rules" if "desktop" in case else "bindings"
+            expected = json.loads(row)
+            with tempfile.TemporaryDirectory(prefix="bc-cfg-") as work:
+                try:
+                    check(dict(case, config=data, expected=expected), Path(work))
+                except Exception:
+                    raise ValueError(f"{group} comparison failed on trace {counts[group][0]+1}") from None
+            counts[group][0] += 1
+            counts[group][1] += len(expected)
+    for group, (count, states) in counts.items():
+        print(f"Configured {group} matched {count} traces and {states} states", flush=True)
+
+
 def cycles(exe, tmp, env, rounds, report):
     def upstream():
         row = test(exe, tmp, env, "benchmark_dual_display_steady_state_256_windows", True)
@@ -123,7 +211,14 @@ def main():
     parser.add_argument("--offline", action="store_true", help="Use only locally cached Cargo dependencies")
     parser.add_argument("--rounds", type=int, default=0, help="Also run paired in-process benchmarks")
     parser.add_argument("--out", type=Path, help="Write timings in nanoseconds")
+    parser.add_argument("--config", type=Path, help="Also check custom bindings and window rules with simulated apps")
+    parser.add_argument("--use-display-frames", action="store_true",
+                        help="Use the current main and secondary display sizes for rule tests")
     args = parser.parse_args()
+    if args.use_display_frames and not args.config:
+        parser.error("--use-display-frames needs --config")
+    if args.config:
+        subprocess.run([EXE, "config-check", args.config.resolve()], check=True, stdout=subprocess.DEVNULL)
     with tempfile.TemporaryDirectory(prefix="bc-reference-") as name:
         tmp = Path(name)
         env = dict(os.environ, CARGO_TARGET_DIR=str(tmp / "target"),
@@ -136,6 +231,8 @@ def main():
         verify(exe, tmp, env)
         if args.rounds:
             cycles(exe, tmp, env, args.rounds, args.out)
+        if args.config:
+            verify_config(exe, tmp, env, args.config, args.use_display_frames)
 
 
 if __name__ == "__main__":

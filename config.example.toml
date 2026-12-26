@@ -5,7 +5,7 @@ version = 1
 # hud_style is "icons" (each workspace's number and its apps' icons, the default) or
 # "layouts" (each workspace's layout with app icons). hud_position is "bottom" (just above
 # the Dock, the default) or "top" (just below the menu bar). update_channel is "stable"
-# (releases, the default) or "dev" (a build of every change merged to dev).
+# (the default) or "dev". Local builds retain the channel but update manually.
 [settings]
 hud = true
 hud_style = "icons"
@@ -73,7 +73,7 @@ outer = 0
 # shows it on every workspace.
 #
 # Without a rule, a short list of utilities (Stickies, Calculator, System
-# Settings, 1Password and others in core/rules.blood) floats at its own size.
+# Settings, 1Password and others in config/rules.blood) floats at its own size.
 [[rules]]
 bundle_id = "com.apple.Stickies"
 action = "tile"
