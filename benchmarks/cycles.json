@@ -1,0 +1,57 @@
+[
+  {
+    "spaceman": {
+      "steady_ns": 5883510,
+      "arrival_ns": 17465
+    },
+    "bloodcirculation": {
+      "steady_ns": 4430,
+      "reconcile_ns": 133020,
+      "arrival_ns": 1010
+    }
+  },
+  {
+    "bloodcirculation": {
+      "steady_ns": 4580,
+      "reconcile_ns": 130790,
+      "arrival_ns": 990
+    },
+    "spaceman": {
+      "steady_ns": 5952595,
+      "arrival_ns": 16245
+    }
+  },
+  {
+    "spaceman": {
+      "steady_ns": 5883403,
+      "arrival_ns": 17405
+    },
+    "bloodcirculation": {
+      "steady_ns": 4300,
+      "reconcile_ns": 119080,
+      "arrival_ns": 900
+    }
+  },
+  {
+    "bloodcirculation": {
+      "steady_ns": 5150,
+      "reconcile_ns": 118570,
+      "arrival_ns": 1140
+    },
+    "spaceman": {
+      "steady_ns": 6626578,
+      "arrival_ns": 23571
+    }
+  },
+  {
+    "spaceman": {
+      "steady_ns": 5862738,
+      "arrival_ns": 17229
+    },
+    "bloodcirculation": {
+      "steady_ns": 4390,
+      "reconcile_ns": 127730,
+      "arrival_ns": 910
+    }
+  }
+]
