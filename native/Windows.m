@@ -12,18 +12,51 @@ static BOOL setValue(AXUIElementRef el, CFStringRef name, AXValueType type, cons
     return err == kAXErrorSuccess;
 }
 
-static void moveWindow(BCDict motion) {
+// With enhanced UI enabled, some clients animate each AXSize and AXPosition
+// write separately. Scope the change to the actual writes. Never change the
+// system motion preference or enable an attribute that was off on entry.
+static id suppressMotion(pid_t pid) {
+    id object = CFBridgingRelease(AXUIElementCreateApplication(pid));
+    if (!object) return nil;
+    AXUIElementRef app = (__bridge AXUIElementRef)object;
+    AXUIElementSetMessagingTimeout(app,.12);
+    if (![BCAttribute(app,@"AXEnhancedUserInterface") isEqual:@YES]) return nil;
+    // AppKit may return kAXErrorNotImplemented even when the write took
+    // effect. The original value alone determines whether to restore.
+    AXUIElementSetAttributeValue(app,CFSTR("AXEnhancedUserInterface"),kCFBooleanFalse);
+    return object;
+}
+
+static void moveBatch(NSArray *motions) {
     @autoreleasepool {
-        id obj = BCFind(motion[@"id"]);
-        if (!obj) return;
-        AXUIElementRef win = (__bridge AXUIElementRef)obj;
-        CGRect r = BCRect(motion[@"frame"]);
-        if (CGRectIsEmpty(r)) return;
-        BOOL resize = [motion[@"resize"] boolValue];
-        if (resize) setValue(win, CFSTR("AXSize"), kAXValueCGSizeType, &r.size);
-        setValue(win, CFSTR("AXPosition"), kAXValueCGPointType, &r.origin);
-        // Cross-display moves frequently acquire a new size constraint.
-        if (resize) setValue(win, CFSTR("AXSize"), kAXValueCGSizeType, &r.size);
+        NSMutableSet *seen = [NSMutableSet set];
+        NSMutableArray *restore = [NSMutableArray array];
+        @try {
+            for (BCDict motion in motions) {
+                CGRect r = BCRect(motion[@"frame"]);
+                if (CGRectIsEmpty(r)) continue;
+                id obj = BCFind(motion[@"id"]); // Verify launch time and window ID before touching the app.
+                if (!obj) continue;
+                BCDict owner = motion[@"id"][@"app"];
+                if (![seen containsObject:owner]) {
+                    [seen addObject:owner];
+                    id app = suppressMotion([owner[@"pid"] intValue]);
+                    if (app) [restore addObject:app];
+                }
+                AXUIElementRef win = (__bridge AXUIElementRef)obj;
+                BOOL resize = [motion[@"resize"] boolValue];
+                if (resize) setValue(win, CFSTR("AXSize"), kAXValueCGSizeType, &r.size);
+                setValue(win, CFSTR("AXPosition"), kAXValueCGPointType, &r.origin);
+                // Cross-display moves frequently acquire a new size constraint.
+                if (resize) setValue(win, CFSTR("AXSize"), kAXValueCGSizeType, &r.size);
+            }
+        } @finally {
+            for (id object in restore) {
+                AXUIElementRef app = (__bridge AXUIElementRef)object;
+                if (AXUIElementSetAttributeValue(app,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue) == kAXErrorCannotComplete)
+                    AXUIElementSetAttributeValue(app,CFSTR("AXEnhancedUserInterface"),kCFBooleanTrue);
+            }
+        }
     }
 }
 
@@ -98,11 +131,11 @@ NSString *BCApply(NSArray *motions) {
     }
     if (parking || groups.count < 2) {
         // Departure is ordered back-to-front (including overlapping apps).
-        for (BCDict motion in motions) moveWindow(motion);
+        moveBatch(motions);
     } else {
         NSArray *batches = groups.allValues;
         dispatch_apply(batches.count,dispatch_get_global_queue(QOS_CLASS_USER_INITIATED,0),^(size_t index) {
-            @try { for (BCDict motion in batches[index]) moveWindow(motion); }
+            @try { moveBatch(batches[index]); }
             @catch (NSException *exception) { (void)exception; }
         });
     }
@@ -239,8 +272,27 @@ NSString *BCDetach(BCDict key) {
     return @"single";
 }
 
+// Read just the front window's identity. A shortcut can overtake the AX
+// notification for a click on the other monitor, even within the same app.
+static NSString *currentFocus(void) {
+    if (BCScene || !AXIsProcessTrusted()) return @"";
+    __block NSRunningApplication *front;
+    BCMainSync(^{ front = NSWorkspace.sharedWorkspace.frontmostApplication; });
+    BCDict owner = BCAppIdentity(front);
+    if (!owner || front.terminated) return @"";
+    AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+    if (!app) return @"";
+    AXUIElementSetMessagingTimeout(app,.06);
+    id element = BCAttribute(app,@"AXFocusedWindow");
+    CFRelease(app);
+    if (!BCElement(element)) return @"";
+    CGWindowID number = BCWindowNumber((__bridge AXUIElementRef)element);
+    return number ? BCJSON(@{@"app":owner,@"window_id":@(number)}) : @"";
+}
+
 NSString *BCWindowRequest(NSString *op, NSString *body) {
     if ([op isEqual:@"transition"]) return BCTransition();
+    if ([op isEqual:@"current-focus"]) return currentFocus();
     if ([op isEqual:@"survey"]) return BCSurvey(![body isEqual:@"background"], [body isEqual:@"probe"]);
     if ([op isEqual:@"apply"]) return BCApply(BCParse(body));
     if ([op isEqual:@"focus"]) return BCFocus(BCParse(body));

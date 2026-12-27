@@ -129,13 +129,8 @@ static void showSwitcher(void) {
     if (show) {
         BCShowOverlay(nil);
         BCUpdatePanels();
-        panel.alphaValue = .15;
     }
     BCPlace(panel,v,NSMakePoint(NSMidX(area),NSMidY(area)),area);
-    if (show) [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context){
-        context.duration = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion ? .065 : .12;
-        panel.animator.alphaValue = 1;
-    } completionHandler:nil];
 }
 
 void BCUpdateSwitcher(void) {

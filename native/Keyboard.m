@@ -116,23 +116,39 @@ static NSMutableArray<NSValue *> *registrations;
 static NSArray *activeKeys;
 static EventHandlerRef keyHandler;
 static int keySerial;
+static UInt32 heldTransfer;
 
-static OSStatus onHotKey(EventHandlerCallRef call, EventRef event, void *ctx) {
-    (void)call; (void)ctx;
-    EventHotKeyID key;
-    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof key,NULL,&key) != noErr ||
-        key.signature != 0x42434c54 || (int)(key.id >> 16) != keySerial) return eventNotHandledErr;
+static OSStatus deliverKey(EventHotKeyID key, UInt32 kind) {
+    if (key.signature != 0x42434c54 || (int)(key.id >> 16) != keySerial) return eventNotHandledErr;
     unsigned i = key.id & 65535;
     if (i >= activeKeys.count) return eventNotHandledErr;
-    if (BCPort.post && !BCScene && !BCSleeping && !BCOverview) {
-        NSString *command = activeKeys[i][@"command"];
+    if (kind == kEventHotKeyReleased) {
+        if (heldTransfer == key.id) heldTransfer = 0;
+        return noErr;
+    }
+    NSString *command = activeKeys[i][@"command"];
+    BOOL transfer = [command hasPrefix:@"move-workspace "];
+    // A repeat on two monitors immediately undoes the move. Use key-up
+    // instead of a timer so two deliberate presses still move twice.
+    if (transfer && heldTransfer == key.id) return noErr;
+    if (BCPort.post && !BCScene && !BCSleeping && (!BCOverview || transfer)) {
+        if (transfer) heldTransfer = key.id;
         if (BCPort.post(BC_COMMAND,command.UTF8String) < 0) NSBeep();
     }
     return noErr;
 }
 
+static OSStatus onHotKey(EventHandlerCallRef call, EventRef event, void *ctx) {
+    (void)call; (void)ctx;
+    EventHotKeyID key;
+    if (GetEventParameter(event,kEventParamDirectObject,typeEventHotKeyID,NULL,sizeof key,NULL,&key) != noErr)
+        return eventNotHandledErr;
+    return deliverKey(key,GetEventKind(event));
+}
+
 static NSArray *saved;
 static void unbind(void) {
+    heldTransfer = 0;
     for (NSValue *box in registrations) UnregisterEventHotKey(box.pointerValue);
     [registrations removeAllObjects];
     activeKeys = nil;
@@ -141,8 +157,8 @@ static BOOL bindKeys(NSArray *plan) {
     if (!plan.count || plan.count > UINT16_MAX) return NO;
     if ([activeKeys isEqualToArray:plan]) return YES;
     if (!keyHandler) {
-        EventTypeSpec pressed = {kEventClassKeyboard,kEventHotKeyPressed};
-        if (InstallApplicationEventHandler(onHotKey,1,&pressed,NULL,&keyHandler)) return NO;
+        EventTypeSpec events[] = {{kEventClassKeyboard,kEventHotKeyPressed}, {kEventClassKeyboard,kEventHotKeyReleased}};
+        if (InstallApplicationEventHandler(onHotKey,2,events,NULL,&keyHandler)) return NO;
     }
     unbind();
     keySerial = keySerial == 65535 ? 1 : keySerial + 1;

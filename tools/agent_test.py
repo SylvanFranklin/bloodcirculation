@@ -199,7 +199,7 @@ def transitions(directory, mode):
         wait_until(lambda: status()["busy"])
         if mode == "simulate":
             receive(queue("resize shrink"), error="desktop transition timed out")
-        waiting = queue("move 3")
+        waiting = queue("move-workspace next")
         receive(submit("pause"))
         receive(waiting, error="paused or stopping")
         wait_until(lambda: status()["mode"] == "paused")

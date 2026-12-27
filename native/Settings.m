@@ -302,6 +302,7 @@ void BCShowSettings(NSString *pane, NSString *highlight) {
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskFullSizeContentView
             backing:NSBackingStoreBuffered defer:NO];
         w.titlebarAppearsTransparent = YES;
+        w.animationBehavior = NSWindowAnimationBehaviorNone;
         w.titleVisibility = NSWindowTitleHidden;
         w.title = @"bloodcirculation";
         w.delegate = preferences;

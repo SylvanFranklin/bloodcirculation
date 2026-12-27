@@ -10,7 +10,6 @@ pub struct SystemInfo {
     pub legacy_dir: str = ""
     pub login: str = "unavailable"
     pub option_symbols: bool = false
-    pub reduce_motion: bool = false
 }
 
 @derive(std.Json)

@@ -45,6 +45,23 @@ priv fn monitor_edit(a: Agent, target: str) -> Option<ConfigWrite> needs { Files
     doc.prepare(before)?
 }
 
+// A monitor move persists its source workspace to config.toml. Before
+// choosing that source, reconcile a changed focus or an interrupted scan.
+// Avoid a full desktop survey when the front window is still the same.
+priv fn stale_monitor(a: Agent) -> bool needs { Bridge } fails { Problem } {
+    if a.stepped { return false }
+    if !a.st.backend.scan.complete { return true }
+    if a.st.session.now < a.st.session.transient.focus_until { return false }
+    let focus = a.st.backend.scan.focused
+    if a.st.backend.live {
+        let raw = native("current-focus", "")?
+        if raw.is_empty() { return true }
+        let window: Window = std.json.decode(raw) catch { std.json.Bad { .. } => return true }
+        focus = .Some(window)
+    }
+    focus != a.st.session.transient.external
+}
+
 pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Bridge } fails { Problem } {
     if !a.automatic { fail problem("automatic tiling is paused") }
     if !a.stopping.is_empty() { fail problem("agent is stopping") }
@@ -57,7 +74,8 @@ pub fn Agent.input(mut a: Agent, action: Action) needs { Files, std.sys.Fs, Brid
     let unowned = a.st.session.transient.unmanaged.valid() && !a.st.session.state.empty_choice &&
                   !a.st.session.state.directed_empty
     let index = a.st.session.state.index(a.st.session.state.focused)
-    if (v == "move-app" && !a.st.session.state.has_bundle(action.arg)) ||
+    if (v == "move-workspace" && stale_monitor(a)?) ||
+       (v == "move-app" && !a.st.session.state.has_bundle(action.arg)) ||
        (needs_tile && unowned && index.is_none()) ||
        (needs_tile && pending && index is .Some(i) && a.st.session.state.clients[i].mode != .Tile) {
         a.cycle(true)?

@@ -4,7 +4,7 @@ namespace bloodcirculation
 // cancellation and recovery stay available while the animation is active.
 pub fn Action.uses_focus(action: Action) -> bool {
     match action.verb {
-        "move" | "move-tab" | "move-direction" | "focus" | "layout" | "resize" |
+        "move" | "move-tab" | "move-direction" | "move-workspace" | "focus" | "layout" | "resize" |
         "balance" | "fullscreen" | "float" | "pin" => true
         _ => false
     }

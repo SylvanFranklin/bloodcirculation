@@ -95,6 +95,8 @@ NSString *BCLogin(void) {
     switch (SMAppService.mainAppService.status) {
         case SMAppServiceStatusEnabled: return @"enabled";
         case SMAppServiceStatusRequiresApproval: return @"requires-approval";
+        // A main app can report NotFound before its first registration.
+        case SMAppServiceStatusNotFound:
         case SMAppServiceStatusNotRegistered: return @"disabled";
         default: return @"unavailable";
     }
@@ -106,7 +108,13 @@ static NSString *otherManager(void) {
         NSString *key = app.bundleIdentifier.lowercaseString;
         if ([key isEqualToString:@"anomaly.spaceman"] || [key isEqualToString:@"com.kitlangton.spaceman"])
             return @"Spaceman";
-        if ([key isEqualToString:@"local.sylvan.bloodcirculation"]) return @"bloodcirculation";
+        if ([key isEqualToString:@"local.sylvan.bloodcirculation"]) {
+            // The CLI, offscreen renders and test hosts share the agent's
+            // bundle ID. Pausing for them would unpark the entire desktop.
+            if (!app.finishedLaunching || app.activationPolicy == NSApplicationActivationPolicyProhibited ||
+                [app.executableURL.lastPathComponent isEqual:@"bloodcirculation"]) continue;
+            return @"bloodcirculation";
+        }
         if ([key isEqualToString:@"bobko.aerospace"] || [key isEqualToString:@"com.nikitabobko.aerospace"] ||
             [key isEqualToString:@"com.amethyst.amethyst"]) return app.localizedName ?: @"Window manager";
     }
@@ -143,8 +151,7 @@ static NSString *systemInfo(void) {
     BCMainSync(^{
         NSMutableDictionary *snapshot = [inputInfo() mutableCopy];
         [snapshot addEntriesFromDictionary:@{@"accessibility":BCB(AXIsProcessTrusted()),
-                 @"other":otherManager(), @"legacy_dir":[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Spaceman"], @"login":BCLogin(), @"option_symbols":BCB(BCOptionSymbols()),
-                 @"reduce_motion":BCB(NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion)}];
+                 @"other":otherManager(), @"legacy_dir":[NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Spaceman"], @"login":BCLogin(), @"option_symbols":BCB(BCOptionSymbols())}];
         info = snapshot;
     });
     return BCJSON(info);

@@ -81,10 +81,43 @@ test "Space slides postpone background observation but keep scrub previews respo
 
 test "only actions dependent on the focused window wait for the arriving desktop" {
     for command in ["focus next", "move 3 --follow", "move-tab 6", "move-direction up", "layout", "resize grow",
-                    "balance", "fullscreen", "float", "pin"] {
+                    "balance", "fullscreen", "float", "pin", "move-workspace next", "move-workspace main"] {
         assert parse_action(command, false)?.uses_focus()
     }
     for command in ["status", "debug", "switch 6", "pause", "quit", "move-app com.example.App 2"] {
         assert !parse_action(command, false)?.uses_focus()
+    }
+}
+
+test "a monitor shortcut arriving just after a click uses the newly focused workspace" {
+    provide { std.sys.Host, Files, Bridge } {
+        let tmp = std.r#test.TempDir.with_prefix("bc-display")?
+        let dir = tmp.path().clone()
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let config = "$dir/config.toml"
+        let fixture = "$dir/desktop.json"
+        let scan = desktop()
+        scan.apps[1].windows[0].frame = scan.screens[1].display.frame
+        save_state(config, "version=1\n")?
+        save_state(fixture, std.json.encode(scan))?
+        let a = boot(dir, config, fixture, .Both)?
+        a.cycle(true)?
+        assert a.st.session.state.active() == 1 && a.st.session.state.tiles(6).len() == 1
+        let surveys = a.st.backend.surveys
+        let other = mock_window(12, 102)
+        a.st.backend.scan.frontmost = .Some(other.app)
+        a.st.backend.scan.focused = .Some(other)
+        a.st.session.now += 500
+        let transfer = parse_action("move-workspace next", false)?
+        a.input(transfer)?
+        assert a.st.backend.surveys == surveys + 1
+        assert a.st.session.state.active() == 6 && a.st.session.state.display == 0
+        assert open_document(config)?.config.monitor(6) == "main"
+        a.st.session.now += 500
+        a.input(transfer)?
+        assert a.st.backend.surveys == surveys + 1
+        assert a.st.session.state.active() == 6 && a.st.session.state.display == 1
+        assert open_document(config)?.config.monitor(6) == "secondary"
+        a.st.session.state.validate()?
     }
 }

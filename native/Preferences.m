@@ -145,7 +145,11 @@ static NSString *eventInfo(BCDict event) {
         NSView *row = [self row:info[1] info:info[2] key:info[0] width:120];
         button(row,@"Preview",96,^{
             NSTask *process = [NSTask new];
-            process.executableURL = NSBundle.mainBundle.executableURL;
+            // Launch previews through the CLI, never as another live agent.
+            NSString *bundle = NSBundle.mainBundle.bundlePath;
+            process.executableURL = [bundle.pathExtension isEqual:@"app"]
+                ? [NSURL fileURLWithPath:[bundle stringByAppendingPathComponent:@"Contents/MacOS/bloodcirculation"]]
+                : NSBundle.mainBundle.executableURL;
             process.arguments = @[@"--playground",info[0]];
             [process launchAndReturnError:nil];
         });

@@ -23,8 +23,8 @@ static NSView *sceneView(NSString *pane) {
     if ([pane isEqual:@"switcher"]) return BCSwitcherView();
     if ([pane isEqual:@"overlay"]) return BCOverlayView(BCState[@"focused"]);
     if ([pane isEqual:@"scrub"]) {
-        NSView *view = BCHUDView(@0,@3);
-        BCMoveMarker(view,@{@"desk":@3,@"origin":@2,@"toward":@3,@"fraction":@6800});
+        NSView *view = BCHUDView(@0,@2);
+        BCMoveMarker(view,@{@"desk":@3});
         return view;
     }
     if ([pane isEqual:@"hud"] || [pane isEqual:@"hud-layouts"]) {
@@ -77,6 +77,7 @@ void BCShowSample(NSString *pane) {
     frame.origin = NSZeroPoint;
     sample = [[NSWindow alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable
         backing:NSBackingStoreBuffered defer:NO];
+    sample.animationBehavior = NSWindowAnimationBehaviorNone;
     sample.title = @"bloodcirculation  ·  Preview";
     sample.releasedWhenClosed = NO;
     [view setFrameOrigin:NSMakePoint(25,25)];

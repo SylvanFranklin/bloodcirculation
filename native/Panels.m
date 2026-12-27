@@ -158,7 +158,6 @@ static void showCapsule(NSPanel *panel, NSNumber *display, NSNumber *desk) {
     if (!v) { [panel orderOut:nil]; return; }
     BOOL top = [BCState[@"prefs"][@"hud_position"] isEqual:@"top"];
     CGFloat y = top ? NSMaxY(area)-NSHeight(v.frame)/2-22 : NSMinY(area)+NSHeight(v.frame)/2+22;
-    panel.alphaValue = 1;
     BCPlace(panel,v,NSMakePoint(NSMidX(area),y),area);
 }
 
@@ -168,11 +167,7 @@ static void expireHUD(NSUInteger ticket) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),dispatch_get_main_queue(),^{ expireHUD(ticket); });
         return;
     }
-    if (NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion) { clearGroup(huds); return; }
-    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context){
-        context.duration = .16;
-        for (NSPanel *p in huds) p.animator.alphaValue = 0;
-    } completionHandler:^{ if (ticket == hudEpoch) clearGroup(huds); }];
+    clearGroup(huds);
 }
 
 void BCShowHUD(void) {

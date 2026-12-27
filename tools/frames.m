@@ -67,6 +67,24 @@ static NSDictionary *liveFrame(NSDictionary *key) {
 }
 
 static double applyTime;
+// One of our test apps starts with enhanced UI enabled. An animated write
+// leaves an intermediate frame on screen and a leaked override changes the
+// attribute. Check both, including the app which must remain disabled.
+static BOOL enhanced(NSDictionary *key, BOOL on, BOOL set) {
+    AXUIElementRef app = AXUIElementCreateApplication([key[@"app"][@"pid"] intValue]);
+    if (!app) return NO;
+    CFBooleanRef expected = on ? kCFBooleanTrue : kCFBooleanFalse;
+    CFStringRef name = CFSTR("AXEnhancedUserInterface");
+    if (set) AXUIElementSetAttributeValue(app,name,expected);
+    CFTypeRef actual = NULL;
+    AXError error = AXUIElementCopyAttributeValue(app,name,&actual);
+    BOOL matches = !error && actual && CFEqual(actual,expected);
+    if (actual) CFRelease(actual);
+    CFRelease(app);
+    if (!matches) fprintf(stderr,"Enhanced UI expected %d, read error %d\n",on,error);
+    return matches;
+}
+
 static BOOL batch(NSArray *ids, NSArray *frames, NSString *operation) {
     NSMutableArray *moves = [NSMutableArray array];
     for (NSUInteger i=0;i<ids.count;++i) {
@@ -79,6 +97,7 @@ static BOOL batch(NSArray *ids, NSArray *frames, NSString *operation) {
     if (receipts.count != moves.count) return NO;
     for (NSUInteger i=0;i<ids.count;++i) {
         NSDictionary *actual = liveFrame(ids[i]);
+        if (!enhanced(ids[i],i == 0,NO)) return NO;
         if (![receipts[i][@"verified"] boolValue] || ![receipts[i][@"id"] isEqual:ids[i]] ||
             ![receipts[i][@"frame"] isEqual:actual] || ![actual isEqual:frames[i]]) {
             fprintf(stderr,"%s expected %s, got %s\n",operation.UTF8String,
@@ -118,6 +137,7 @@ static int test(NSMutableArray<NSTask *> *tasks) {
         NSDictionary *key = @{@"app":identity,@"window_id":@(line.intValue)};
         NSDictionary *original = liveFrame(key);
         if (!original) return 5;
+        if (!enhanced(key,i == 0,YES)) return 11;
         [originals addObject:original];
         [ids addObject:key];
     }
@@ -134,6 +154,17 @@ static int test(NSMutableArray<NSTask *> *tasks) {
         [placements addObject:@(applyTime)];
         [times addObject:@((NSProcessInfo.processInfo.systemUptime-t)*1000)];
     }
+    if (NSScreen.screens.count > 1) {
+        NSRect other = NSScreen.screens[1].visibleFrame;
+        CGFloat left = NSMinX(other)+24, top = NSMaxY(main.frame)-NSMaxY(other)+24;
+        if (NSWidth(other) >= 640 && NSHeight(other) >= 480) {
+            NSArray *across = @[bounds(left,top,550,430),bounds(left+20,top+20,536,360)];
+            for (int i=0;i<5;++i) {
+                if (!batch(ids,across,@"place") || !batch(ids,start,@"place")) return 12;
+            }
+            puts("PASS 5 round trips across real displays with transparent fixtures");
+        }
+    }
     CGFloat far = 0;
     for (NSScreen *s in NSScreen.screens) far = MAX(far,NSMaxX(s.frame));
     if (!batch(ids,@[bounds(far-1,y,430,302),bounds(far-1,y+24,500,365)],@"park")) return 8;
@@ -147,7 +178,7 @@ static int test(NSMutableArray<NSTask *> *tasks) {
     [placements sortUsingSelector:@selector(compare:)];
     printf("Window adapter p50 %.2f ms, p95 %.2f ms\n",[placements[15] doubleValue],[placements[28] doubleValue]);
     [times sortUsingSelector:@selector(compare:)];
-    printf("PASS 2 transparent fixture apps, 30 concurrent batches, park, reveal, restore and stale identity guard. Batch p50 %.2f ms, p95 %.2f ms including independent checks\n",
+    printf("PASS 2 transparent fixture apps, 30 immediate batches, enhanced UI restoration, park, reveal, restore and stale identity guard. Batch p50 %.2f ms, p95 %.2f ms including independent checks\n",
         [times[15] doubleValue],[times[28] doubleValue]);
     return 0;
 }
