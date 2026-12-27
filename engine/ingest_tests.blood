@@ -318,3 +318,24 @@ test "a title rule moves a floating panel's offset onto its destination display 
         assert st.backend.scan.apps[1].windows[0].frame == expected
     }
 }
+
+test "a newly routed window follows foreground activation only" {
+    for foreground in [false, true] {
+        let scan = desktop()
+        let cfg = parse_config("version=1\n[[rules]]\nbundle_id='org.New'\naction='route'\nworkspace=5\nwindows='all'")?
+        let s = new_session(move cfg, scan.screens, 0)?
+        let _ = s.ingest(scan)?
+        s.now = 1000
+        let win = mock_window(13, 103)
+        scan.apps.push(Sample { id: win.app, bundle: "org.New", focused: 103, windows: [mock_read(13, 103)] })
+        if foreground {
+            scan.frontmost = .Some(win.app)
+            scan.focused = .Some(win)
+        }
+        let _ = s.ingest(scan)?
+        assert s.state.tiles(5) == [3]
+        assert s.state.shown(5) == foreground
+        assert s.state.window(s.state.focused) == scan.focused
+        s.state.validate()?
+    }
+}

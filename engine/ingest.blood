@@ -271,7 +271,8 @@ priv fn external_focus(mut s: Session, scan: Survey, had_focus: bool, topology: 
         if last.is_none() || (last is .Some(r) && r.suspended()) { return }
     }
     for event in events {
-        if event is .WindowInserted { window, .. } && window == win { return }
+        if event is .WindowInserted { window, .. } && window == win &&
+            (scan.frontmost != .Some(win.app) || s.transient.cycle == 1) { return }
     }
     let id = s.state.clients[i].desk
     s.show(id, slot, .Pointer)?
