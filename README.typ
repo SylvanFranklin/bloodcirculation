@@ -89,7 +89,7 @@ On first launch, allow bloodcirculation under System Settings → Privacy & Secu
 
 #pagebreak()
 #title[02   /   DAILY USE][Windows and workspaces]
-Workspaces group windows on each display. Switching reveals the selected group and parks windows from the previous one. The workspace HUD shows icons or miniature layouts. Right-click an app icon there to change its rules.
+Switching workspaces reveals one group of windows and parks the previous group on that display. Right-click an app icon in the workspace HUD to change its rules.
 #align(center, image("docs/workspaces.png", width: 87%, alt: "Sample workspace HUD with workspace 1 selected and four other workspaces"))
 
 == Default shortcuts
@@ -105,15 +105,15 @@ These assume the default Option modifier. Imported bindings take precedence. Run
   [Space], [—], [Toggle floating],
   [F], [—], [Toggle fullscreen layout],
 )
-Pressing the current workspace key again cycles tiles. Lettered workspaces can take a key that a directional or layout command would otherwise use. Check Settings → Shortcuts after enabling a letter. `defaults = false` in `[shortcuts]` limits normal bindings to the ones you define.
+Press the current workspace key again to cycle tiles. Lettered workspaces can take over existing commands. Check Settings → Shortcuts after enabling a letter. Use `defaults = false` in `[shortcuts]` for custom bindings only.
 
 == Choose a layout
 *Dwindle* splits along a tile’s longer side. *Columns* places new tiles side by side. Settings let you adjust gaps and limit the size of a lone tile. A pinned window floats across workspaces on its display.
 
-Drag a tile onto the center of another tile to swap them, or near its edge to split. An outline previews the drop. Drag a shared boundary to resize both sides.
+Drag to the center to swap, to an edge to split, or along a shared boundary to resize. Tiling applies final frames directly. The app temporarily suspends enhanced UI during writes to prevent sliding and restores the previous setting afterward.
 
 == Trackpad and Labs
-Three-finger horizontal swipes step through occupied workspaces under the pointer. Choose four fingers, adjust the threshold or disable swipes under General. The optional scrub mode previews multiple destinations and commits on lift.
+Swipe with three fingers to visit occupied workspaces under the pointer. General lets you choose four fingers, adjust sensitivity or turn swipes off. Scrub mode previews destinations and commits on lift.
 
 Labs also includes focus on hover, a focus border, inactive display dimming, an Option-Shift window overlay, Activity and a Command-Tab switcher. With Scratchpad enabled, Option-Shift-Backslash stashes the focused window and Option-Backslash summons or hides it.
 
@@ -163,7 +163,7 @@ The app must support detaching a tab into its own window for `move-tab` to work.
 
 #pagebreak()
 #title[04   /   OPERATION][Control and recovery]
-The `ctl` commands below communicate with the running agent. Use `bloodcirculation ctl --help` for all commands and `bloodcirculation open rules` for Settings. A link such as `bloodcirculation://settings/general` opens the corresponding pane.
+Use `bloodcirculation ctl --help` for agent commands and `bloodcirculation open rules` for Settings. Links such as `bloodcirculation://settings/general` open the corresponding pane.
 ```sh
 bloodcirculation ctl status
 bloodcirculation ctl settings
@@ -172,24 +172,24 @@ bloodcirculation ctl return-apps-home --dry-run
 ```
 
 == Launcher actions
-The two `bloodcirculation-*.sh` actions live in `scripts/` and the app’s `Contents/Resources/Actions/`. To share launcher shortcuts, send each action to the manager whose `ctl status` reports `automatic`.
+Bind `"cmd+shift+m" = "move-workspace next"` in `[shortcuts.bindings]` for a direct monitor shortcut. Each press moves the focused workspace once. Remove any duplicate binding in your launcher. The scripts in `scripts/` and `Contents/Resources/Actions/` remain available by name.
 
-*Return apps home* runs `ctl return-apps-home`. It moves eligible open apps to their first unconditional route in one operation. It skips title-specific routes and apps already in place. Preview with `--dry-run`. *Workspace to next display* runs `ctl move-workspace next` and saves the new monitor assignment.
+*Return apps home* follows the first unconditional route for each app. *Workspace to next display* runs `ctl move-workspace next` and saves the monitor assignment.
 
 == Switching and recovery
-With both apps installed, `scripts/switch-wm blood` checks that both CLIs interpret the same Spaceman file identically. It copies the TOML into bloodcirculation’s own folder, saving any differing file there as `config.toml.*.bak`. Returning to Spaceman leaves its settings intact. The script waits for window restoration and exit before opening the other app. If startup fails, it tries to restart the previous manager.
+With both apps installed, `scripts/switch-wm blood` validates and copies Spaceman’s TOML, backing up any different file as `config.toml.*.bak`. The script waits for window restoration and exit before opening the other app. If startup fails, it tries to restart the previous manager.
 
-For manual control, use these steps.
+For a permanent switch, enable *Launch at login* and remove the prior manager from Login Items.
 + Run `bloodcirculation ctl pause`. Wait for `ctl status` to show `mode` as `paused` and `busy` as `false`. Check that your parked windows have returned. Use `ctl resume` to continue.
-+ To switch back, run `bloodcirculation ctl quit`. Wait for exit before reopening Spaceman. Check both apps’ login items before enabling automatic startup. The `ctl restart` command exits after restoration and leaves relaunch to the caller.
++ To switch back, run `bloodcirculation ctl quit`. Wait for exit before opening Spaceman. The `ctl restart` command exits after restoration and leaves relaunch to the caller.
 + If a window is missing, check Accessibility and let the app retry. Keep `parked-windows.json` in place. After a forced exit, relaunch bloodcirculation on its own so it can read pending records. Use `bloodcirculation ctl restore-command-tab` to re-enable the native switcher even if the agent has stopped.
 
 == State and diagnostics
-Data lives in `~/Library/Application Support/bloodcirculation/`. Keep it private. Relaunch matching can store titles and document paths in `window-memory.json`. The agent records original frames before parking, then waits for confirmation before clearing the entries. If a window lives on another macOS Space, visit that Space so a pending restore can finish.
+Keep `~/Library/Application Support/bloodcirculation/` private. `window-memory.json` can hold titles and document paths. The agent saves original frames before parking. To finish restoring a window on another macOS Space, visit that Space.
 
-Mark unexpected behavior with `bloodcirculation ctl wrong`, then run `bloodcirculation doctor 24` to review the last day. `snapshot` and `retile` read your desktop. Adding `--apply` to `retile`, `run` or `watch` permits real window changes.
+Mark a problem with `bloodcirculation ctl wrong`. Run `bloodcirculation doctor 24` to review the last day. `snapshot` reads your desktop. Adding `--apply` to `retile`, `run` or `watch` permits window changes.
 
-#note[*Updates are manual.* The local bundle uses an ad hoc signature and has no release feed. The channel preference is retained. Quit the app, rebuild and run `make install` to upgrade. macOS may require Accessibility approval again after a rebuild.]
+#note[*Updates are manual.* Quit the agent before upgrading. The default build uses ad hoc signing. If you have a development identity, use `make install SIGN_IDENTITY="Apple Development"` consistently. A changed signature may require new Accessibility approval.]
 
 #pagebreak()
 #title[05   /   DEVELOPMENT][Verify without taking over]
@@ -229,7 +229,7 @@ python3 tools/replays.py --seeds 1000
 ```
 The last two commands use the reference `spaceman` CLI on PATH. The recorded suite matched 2,475 traces and 27,668 states, including focus, geometry, command outcomes, tiles and floats. An additional local check matched 3,952 shortcut states and 992 rule states. Replay matched 20,022 cycles. Tests also cover rollback, lost shortcuts, stale identities, partial trackpad reports and recovery after interruption.
 
-`make frame-test` is a separate Accessibility test. It targets only two transparent test panels it creates. `make guide` builds this PDF with Typst.
+`make frame-test` is a separate Accessibility test. It tests immediate tiling and restores each test app’s enhanced UI setting. Its two transparent panels also travel across displays when available. `make guide` builds this PDF with Typst.
 
 #note[*Before enabling launch at login,* try hotkeys, moving a tab, trackpad swipes, display reconnects, sleep and wake, Spaces, and pause and restore. These behaviors still need a live session with your apps.]
 
