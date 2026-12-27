@@ -11,7 +11,7 @@ FLAGS = -O3 -fobjc-arc -fblocks -fvisibility=hidden -mmacosx-version-min=$(MACOS
         -Wall -Wextra -Werror -Wno-deprecated-declarations
 LIBS = -framework Carbon -framework AppKit -framework ApplicationServices -framework ServiceManagement -framework IOKit
 
-.PHONY: all app release native check test smoke compat scenes clean archive install package-test guide
+.PHONY: all app release native check test smoke compat scenes clean archive install package-test
 all: app
 app: release
 	@bash packaging/package.sh
@@ -60,15 +60,11 @@ install: app
 package-test: archive
 	python3 tools/package_test.py
 
-guide: README.typ
-	@mkdir -p $(BUILD)
-	typst compile README.typ $(BUILD)/README.pdf
-
 archive: app
 	ditto -c -k --keepParent --sequesterRsrc $(APP) $(BUILD)/bloodcirculation.zip
 
 clean:
-	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/README.pdf $(BUILD)/scenes $(BUILD)/trackpad $(BUILD)/keys $(BUILD)/survey $(BUILD)/frames
+	rm -rf $(BUILD)/objects $(CLI) $(NATIVE) $(APP) $(BUILD)/bloodcirculation.zip $(BUILD)/scenes $(BUILD)/trackpad $(BUILD)/keys $(BUILD)/survey $(BUILD)/frames
 
 .PHONY: frame-test
 frame-test: $(NATIVE)
