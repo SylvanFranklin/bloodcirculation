@@ -26,12 +26,18 @@ pub fn Session.selector(s: Session, d: u64) -> str {
     if d == 0 { "main" } else if d == 1 { "secondary" } else { s.screens[d].display.id.clone() }
 }
 
-pub fn Session.monitor(s: Session, id: u64) -> u64 {
-    if s.state.per_display && canonical(id) <= 10 { return std.num.min(pool(id), s.screens.len() - 1) }
+// Keep a missing assignment distinct from a real main-screen assignment.
+// Both can be shown on main, but only the latter should win a startup tie.
+priv fn assigned_monitor(s: Session, id: u64) -> Option<u64> {
+    if s.state.per_display && canonical(id) <= 10 {
+        return if pool(id) < s.screens.len() { .Some(pool(id)) } else { .None }
+    }
     let name = s.state.desks[id].monitor.clone()
-    if !name.is_empty() { return display_index(s.screens, name) ?? 0 }
-    display_index(s.screens, s.config.monitor(id)) ?? 0
+    if !name.is_empty() { return display_index(s.screens, name) }
+    display_index(s.screens, s.config.monitor(id))
 }
+
+pub fn Session.monitor(s: Session, id: u64) -> u64 { assigned_monitor(s, id) ?? 0 }
 
 pub fn Session.area(s: Session, id: u64) -> Rect { s.screens[s.monitor(id)].display.frame }
 pub fn Session.canvas(s: Session, id: u64) -> Rect { s.config.settings.spacing().canvas(s.area(id)) }
@@ -74,8 +80,13 @@ pub fn Session.replacement(s: Session, display: u64, exclude: u64, prior: u64) -
         if local != exclude && s.manages(local) { best = local }
     }
     for id in 1..=LAST_DESK {
-        if id != exclude && s.state.desks[id].enabled && s.manages(id) && s.monitor(id) == display {
-            if best == 0 || s.state.desks[id].last_shown > s.state.desks[best].last_shown { best = id }
+        if id == exclude || !s.state.desks[id].enabled || !s.manages(id) { continue }
+        let assigned = assigned_monitor(s, id)
+        if (assigned ?? 0) != display { continue }
+        let shown = s.state.desks[id].last_shown
+        if best == 0 || shown > s.state.desks[best].last_shown ||
+            (shown == s.state.desks[best].last_shown && assigned.is_some() && assigned_monitor(s, best).is_none()) {
+            best = id
         }
     }
     best

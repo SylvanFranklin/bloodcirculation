@@ -7,6 +7,21 @@ pub fn test_screens() -> Vec<Screen> {
               bounds: rect(-1920, 16, 1920, 1306) }]
 }
 
+test "fresh startup prefers a connected assignment to a lower numbered fallback" {
+    let screens = test_screens()
+    for target in ["secondary", "panel", "Desk Display"] {
+        let cfg = parse_config("version=1\n[[workspaces]]\nworkspace=1\nmonitor='$target'")?
+        let s = new_session(move cfg, screens[0..1], 0)?
+        assert s.state.active() == 2
+        assert s.monitor(1) == 0
+        s.act("switch 1")?
+        assert s.state.active() == 1
+        s.set_screens(screens)?
+        assert s.state.lanes[0].active == 2 && s.state.lanes[1].active == 1
+        s.state.validate()?
+    }
+}
+
 test "shared display assignments, disconnected fallback and separate pools" {
     let cfg = parse_config("version=1\n[[workspaces]]\nworkspace=6\nmonitor='main'\n[[workspaces]]\nworkspace='R'\nmonitor='panel'")?
     let s = new_session(move cfg, test_screens(), 0)?
